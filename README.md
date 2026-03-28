@@ -6,8 +6,6 @@ JP ROM (GDI)에서 텍스트를 추출하고, 한글 폰트/텍스트를 삽입�
 
 > 패치 파일 다운로드 및 적용 방법은 [뿌요뿌요 시리즈 한글 번역 프로젝트](https://github.com/mcpads/puyo-puyo-kr-patch)를 참조하세요.
 
-> 자매 프로젝트: [ss-madou-kr-patch](https://github.com/mcpads/ss-madou-kr-patch) | [sfc-madou-kr-patch](https://github.com/mcpads/sfc-madou-kr-patch) | [md-madou-kr-patch](https://github.com/mcpads/md-madou-kr-patch)
-
 ## 빌드
 
 ```bash
