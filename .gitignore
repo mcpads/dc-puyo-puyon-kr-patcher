@@ -1,0 +1,9 @@
+/target
+roms/
+out/
+*.bin
+*.bps
+*.dcp
+.DS_Store
+.claude/
+.worktrees/
