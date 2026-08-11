@@ -5,15 +5,19 @@ use crate::sh4;
 
 /// 테스트 헬퍼: 주소에 디코딩된 명령어를 AnalysisDb에 삽입한다.
 fn insert_instruction(db: &mut AnalysisDb, addr: VAddr, opcode: u16) {
-    let inst = sh4::decode(opcode);
-    let branch_target = inst.branch_target(addr);
-    let literal_pool_addr = inst.literal_pool_addr(addr);
+    let inst = sh4::classify_game_word(opcode);
+    let analysis = match inst {
+        sh4::DecodedWord::Instruction(instruction) => {
+            sh4::analyze_game_instruction(&instruction, addr).unwrap()
+        }
+        sh4::DecodedWord::Unknown { word } => panic!("unexpected reserved word 0x{word:04X}"),
+    };
     let line = DisasmLine {
         addr,
         opcode,
         instruction: inst,
-        branch_target,
-        literal_pool_addr,
+        branch_target: analysis.branch_target,
+        literal_pool_addr: analysis.literal_pool_address,
         literal_pool_value: None,
     };
     db.instructions.insert(addr, line);
@@ -26,15 +30,19 @@ fn insert_instruction_with_pool(
     opcode: u16,
     pool_value: u32,
 ) {
-    let inst = sh4::decode(opcode);
-    let branch_target = inst.branch_target(addr);
-    let literal_pool_addr = inst.literal_pool_addr(addr);
+    let inst = sh4::classify_game_word(opcode);
+    let analysis = match inst {
+        sh4::DecodedWord::Instruction(instruction) => {
+            sh4::analyze_game_instruction(&instruction, addr).unwrap()
+        }
+        sh4::DecodedWord::Unknown { word } => panic!("unexpected reserved word 0x{word:04X}"),
+    };
     let line = DisasmLine {
         addr,
         opcode,
         instruction: inst,
-        branch_target,
-        literal_pool_addr,
+        branch_target: analysis.branch_target,
+        literal_pool_addr: analysis.literal_pool_address,
         literal_pool_value: Some(pool_value),
     };
     db.instructions.insert(addr, line);

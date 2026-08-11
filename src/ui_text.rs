@@ -28,9 +28,9 @@
 use anyhow::{ensure, Result};
 
 use crate::fontdraw::FontDrawEncoding;
-use crate::sh4::encode::encode;
-use crate::sh4::instruction::InstructionKind::*;
-use crate::sh4::instruction::{FReg, Reg};
+use crate::sh4::encode_instruction;
+use crate::sh4::Instruction::*;
+use crate::sh4::{FloatRegister, Register};
 
 // ============================================================
 // 상수
@@ -142,9 +142,9 @@ pub(crate) const JP_KANJI_CONVERTER: usize = 0x0D_3920;
 /// 렌더러 slot 사용: row=slot/16, col=slot%16, UV=index×32
 ///   slot < 256 → tex 68 (FONTDRAW), slot >= 256 → tex 67 (MODE_KAN)
 pub fn apply_converter_patch(bin: &mut [u8]) -> Result<()> {
-    let r0 = Reg(0);
-    let r3 = Reg(3);
-    let r4 = Reg(4);
+    let r0 = Register::R0;
+    let r3 = Register::R3;
+    let r4 = Register::R4;
 
     ensure!(
         bin[CONVERTER_FUNC_FILE] == 0x18 && bin[CONVERTER_FUNC_FILE + 1] == 0xD3,
@@ -173,56 +173,56 @@ pub fn apply_converter_patch(bin: &mut [u8]) -> Result<()> {
     //   6. return R0
 
     // 0: EXTU.W R4,R0
-    code.extend_from_slice(&encode(&ExtuW { rm: r4, rn: r0 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&ExtuW { rm: r4, rn: r0 }).to_le_bytes());
     // 2: MOV.W @(18,PC),R3 → 0x2020 리터럴 (offset 42)
-    code.extend_from_slice(&encode(&MovWPcRel { disp: 18, rn: r3 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&MovWPcRel { disp: 18, rn: r3 }).to_le_bytes());
     // 4: CMP/EQ R3,R0
-    code.extend_from_slice(&encode(&CmpEq { rm: r3, rn: r0 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&CmpEq { rm: r3, rn: r0 }).to_le_bytes());
     // 6: BT space(38)  disp=(38-6-4)/2=14
-    code.extend_from_slice(&encode(&Bt { disp: 14 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&Bt { disp: 14 }).to_le_bytes());
     // 8: EXTU.B R4,R3 — R3 = low_byte = slot+1 (둘째 텍스트 바이트)
-    code.extend_from_slice(&encode(&ExtuB { rm: r4, rn: r3 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&ExtuB { rm: r4, rn: r3 }).to_le_bytes());
     // 10: SHLR8 R4
-    code.extend_from_slice(&encode(&Shlr8 { rn: r4 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&Shlr8 { rn: r4 }).to_le_bytes());
     // 12: EXTU.B R4,R0 — R0 = high_byte = 프리픽스 (0x82 or 0x83, 첫째 텍스트 바이트)
-    code.extend_from_slice(&encode(&ExtuB { rm: r4, rn: r0 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&ExtuB { rm: r4, rn: r0 }).to_le_bytes());
     // 14: MOV #-125,R4 — R4 = sign-ext 0x83
-    code.extend_from_slice(&encode(&MovImm { imm: -125, rn: r4 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&MovImm { imm: -125, rn: r4 }).to_le_bytes());
     // 16: EXTU.B R4,R4 — R4 = 0x83
-    code.extend_from_slice(&encode(&ExtuB { rm: r4, rn: r4 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&ExtuB { rm: r4, rn: r4 }).to_le_bytes());
     // 18: CMP/EQ R4,R0 — T = (프리픽스 == 0x83)? R0=프리픽스, R4=0x83
-    code.extend_from_slice(&encode(&CmpEq { rm: r4, rn: r0 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&CmpEq { rm: r4, rn: r0 }).to_le_bytes());
     // 20: MOV R3,R0 — R0 = slot+1 (R3에서 복사, T 보존)
-    code.extend_from_slice(&encode(&MovReg { rm: r3, rn: r0 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&MovReg { rm: r3, rn: r0 }).to_le_bytes());
     // 22: ADD #-1,R0 — R0 = slot (DT는 T를 덮어쓰므로 사용 불가)
-    code.extend_from_slice(&encode(&AddImm { imm: -1, rn: r0 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&AddImm { imm: -1, rn: r0 }).to_le_bytes());
     // 24: BF rts_normal(34)  disp=(34-24-4)/2=3
-    code.extend_from_slice(&encode(&Bf { disp: 3 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&Bf { disp: 3 }).to_le_bytes());
     // — 0x83 경로: slot + 256 —
     // 26: MOV #1,R3
-    code.extend_from_slice(&encode(&MovImm { imm: 1, rn: r3 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&MovImm { imm: 1, rn: r3 }).to_le_bytes());
     // 28: SHLL8 R3 — R3 = 256
-    code.extend_from_slice(&encode(&Shll8 { rn: r3 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&Shll8 { rn: r3 }).to_le_bytes());
     // 30: RTS
-    code.extend_from_slice(&encode(&Rts).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&Rts).to_le_bytes());
     // 32: ADD R3,R0 — delay: R0 = slot + 256
-    code.extend_from_slice(&encode(&Add { rm: r3, rn: r0 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&Add { rm: r3, rn: r0 }).to_le_bytes());
     // — 0x82 경로 —
     // 34: RTS (rts_normal)
-    code.extend_from_slice(&encode(&Rts).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&Rts).to_le_bytes());
     // 36: NOP (delay)
-    code.extend_from_slice(&encode(&Nop).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&Nop).to_le_bytes());
     // — 공백 —
     // 38: RTS (space)
-    code.extend_from_slice(&encode(&Rts).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&Rts).to_le_bytes());
     // 40: MOV #-1,R0 (delay)
-    code.extend_from_slice(&encode(&MovImm { imm: -1, rn: r0 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&MovImm { imm: -1, rn: r0 }).to_le_bytes());
     // 42: .word 0x2020 (리터럴)
     code.extend_from_slice(&0x2020u16.to_le_bytes());
 
     // NOP 패딩
     while code.len() < CONVERTER_FUNC_SIZE {
-        code.extend_from_slice(&encode(&Nop).to_le_bytes());
+        code.extend_from_slice(&encode_instruction(&Nop).to_le_bytes());
     }
 
     bin[CONVERTER_FUNC_FILE..CONVERTER_FUNC_FILE + code.len()]
@@ -251,11 +251,11 @@ pub(crate) const CODE_CAVE_SIZE: usize = 24; // 0x3EA8~0x3EC0 (리터럴풀 0x3E
 /// 2. 0x0D3E60 → 0x0D3EA8: 이스케이프 체크 + 공백 분기
 /// 3. 0x0D3EA8: NOP 영역 → 공백+이스케이프 분기 (22바이트 케이브)
 pub fn apply_space_patch(bin: &mut [u8]) -> Result<()> {
-    let r0 = Reg(0);
-    let r1 = Reg(1);
-    let r3 = Reg(3);
-    let r12 = Reg(12);
-    let r13 = Reg(13);
+    let r0 = Register::R0;
+    let r1 = Register::R1;
+    let r3 = Register::R3;
+    let r12 = Register::R12;
+    let r13 = Register::R13;
 
     // ── 0. R5 정확 계산 (0x0D3E28 → 0x0D3D96) ──
     //
@@ -280,47 +280,47 @@ pub fn apply_space_patch(bin: &mut [u8]) -> Result<()> {
 
         // 0x3E28: BRA → 0x3DAC (R5 cave)
         bin[R5_STORE_FILE..R5_STORE_FILE + 2]
-            .copy_from_slice(&encode(&Bra { disp: -64 }).to_le_bytes());
+            .copy_from_slice(&encode_instruction(&Bra { disp: -64 }).to_le_bytes());
         // delay slot: 0x3E2A의 MOV #0,R14 (JP 원본 유지)
 
         let mut cave = Vec::new();
         // offset 0: MOV.L R0,@-R15 (R0 save)
-        cave.extend_from_slice(&encode(&MovLStorePreDec { rm: r0, rn: Reg(15) }).to_le_bytes());
+        cave.extend_from_slice(&encode_instruction(&MovLStorePreDec { rm: r0, rn: Register::R15 }).to_le_bytes());
         // offset 2: MOV #0,R0 (offset = 0)
-        cave.extend_from_slice(&encode(&MovImm { imm: 0, rn: r0 }).to_le_bytes());
+        cave.extend_from_slice(&encode_instruction(&MovImm { imm: 0, rn: r0 }).to_le_bytes());
         // offset 4: MOV #0,R3 (count = 0)
-        cave.extend_from_slice(&encode(&MovImm { imm: 0, rn: r3 }).to_le_bytes());
+        cave.extend_from_slice(&encode_instruction(&MovImm { imm: 0, rn: r3 }).to_le_bytes());
         // loop: (offset 6)
         // 분기: 0x00→done, 0x5C→2byte, >=0x80→2byte, <0x80→1byte
-        cave.extend_from_slice(&encode(&MovReg { rm: r0, rn: r1 }).to_le_bytes());        // 6: MOV R0,R1 (save offset)
-        cave.extend_from_slice(&encode(&MovBR0LoadIndexed { rm: Reg(4), rn: r0 }).to_le_bytes()); // 8: MOV.B @(R0,R4),R0
-        cave.extend_from_slice(&encode(&ExtuB { rm: r0, rn: r0 }).to_le_bytes());         // 10: EXTU.B R0,R0
-        cave.extend_from_slice(&encode(&Tst { rm: r0, rn: r0 }).to_le_bytes());           // 12: TST R0,R0
-        cave.extend_from_slice(&encode(&Bt { disp: 13 }).to_le_bytes());                  // 14: BT → done(44) disp=13
-        cave.extend_from_slice(&encode(&CmpEqImm { imm: 0x5C }).to_le_bytes());           // 16: CMP/EQ #0x5C
-        cave.extend_from_slice(&encode(&Bt { disp: 6 }).to_le_bytes());                   // 18: BT → escape(34) disp=6
+        cave.extend_from_slice(&encode_instruction(&MovReg { rm: r0, rn: r1 }).to_le_bytes());        // 6: MOV R0,R1 (save offset)
+        cave.extend_from_slice(&encode_instruction(&MovBR0LoadIndexed { rm: Register::R4, rn: r0 }).to_le_bytes()); // 8: MOV.B @(R0,R4),R0
+        cave.extend_from_slice(&encode_instruction(&ExtuB { rm: r0, rn: r0 }).to_le_bytes());         // 10: EXTU.B R0,R0
+        cave.extend_from_slice(&encode_instruction(&Tst { rm: r0, rn: r0 }).to_le_bytes());           // 12: TST R0,R0
+        cave.extend_from_slice(&encode_instruction(&Bt { disp: 13 }).to_le_bytes());                  // 14: BT → done(44) disp=13
+        cave.extend_from_slice(&encode_instruction(&CmpEqImm { imm: 0x5C }).to_le_bytes());           // 16: CMP/EQ #0x5C
+        cave.extend_from_slice(&encode_instruction(&Bt { disp: 6 }).to_le_bytes());                   // 18: BT → escape(34) disp=6
         // byte >= 0x80 판별: ADD #-128 → CMP/PZ (byte-128 >= 0 ↔ byte >= 128)
-        cave.extend_from_slice(&encode(&AddImm { imm: -128, rn: r0 }).to_le_bytes()); // 20: ADD #-128,R0
-        cave.extend_from_slice(&encode(&CmpPz { rn: r0 }).to_le_bytes());                 // 22: CMP/PZ R0 (T = byte>=128)
-        cave.extend_from_slice(&encode(&MovReg { rm: r1, rn: r0 }).to_le_bytes());        // 24: MOV R1,R0 (restore offset)
-        cave.extend_from_slice(&encode(&Bt { disp: 3 }).to_le_bytes());                   // 26: BT → two_byte(36) disp=3
+        cave.extend_from_slice(&encode_instruction(&AddImm { imm: -128, rn: r0 }).to_le_bytes()); // 20: ADD #-128,R0
+        cave.extend_from_slice(&encode_instruction(&CmpPz { rn: r0 }).to_le_bytes());                 // 22: CMP/PZ R0 (T = byte>=128)
+        cave.extend_from_slice(&encode_instruction(&MovReg { rm: r1, rn: r0 }).to_le_bytes());        // 24: MOV R1,R0 (restore offset)
+        cave.extend_from_slice(&encode_instruction(&Bt { disp: 3 }).to_le_bytes());                   // 26: BT → two_byte(36) disp=3
         // 1-byte (space/ASCII): offset += 1
-        cave.extend_from_slice(&encode(&AddImm { imm: 1, rn: r0 }).to_le_bytes());        // 28: ADD #1,R0
-        cave.extend_from_slice(&encode(&Bra { disp: -14 }).to_le_bytes());                // 30: BRA → loop(6) disp=-14
-        cave.extend_from_slice(&encode(&AddImm { imm: 1, rn: r3 }).to_le_bytes());        // 32: ADD #1,R3 (delay)
+        cave.extend_from_slice(&encode_instruction(&AddImm { imm: 1, rn: r0 }).to_le_bytes());        // 28: ADD #1,R0
+        cave.extend_from_slice(&encode_instruction(&Bra { disp: -14 }).to_le_bytes());                // 30: BRA → loop(6) disp=-14
+        cave.extend_from_slice(&encode_instruction(&AddImm { imm: 1, rn: r3 }).to_le_bytes());        // 32: ADD #1,R3 (delay)
         // escape: restore offset then fall through to two_byte
-        cave.extend_from_slice(&encode(&MovReg { rm: r1, rn: r0 }).to_le_bytes());        // 34: MOV R1,R0
+        cave.extend_from_slice(&encode_instruction(&MovReg { rm: r1, rn: r0 }).to_le_bytes());        // 34: MOV R1,R0
         // two_byte: offset += 2
-        cave.extend_from_slice(&encode(&AddImm { imm: 2, rn: r0 }).to_le_bytes());        // 36: ADD #2,R0
-        cave.extend_from_slice(&encode(&Bra { disp: -18 }).to_le_bytes());                // 38: BRA → loop(6) disp=-18
-        cave.extend_from_slice(&encode(&AddImm { imm: 1, rn: r3 }).to_le_bytes());        // 40: ADD #1,R3 (delay)
-        cave.extend_from_slice(&encode(&Nop).to_le_bytes());                              // 42: NOP
+        cave.extend_from_slice(&encode_instruction(&AddImm { imm: 2, rn: r0 }).to_le_bytes());        // 36: ADD #2,R0
+        cave.extend_from_slice(&encode_instruction(&Bra { disp: -18 }).to_le_bytes());                // 38: BRA → loop(6) disp=-18
+        cave.extend_from_slice(&encode_instruction(&AddImm { imm: 1, rn: r3 }).to_le_bytes());        // 40: ADD #1,R3 (delay)
+        cave.extend_from_slice(&encode_instruction(&Nop).to_le_bytes());                              // 42: NOP
         // done: (offset 44)
-        cave.extend_from_slice(&encode(&MovLDispStore { disp: 3, rm: r3, rn: Reg(15) }).to_le_bytes()); // 44: MOV.L R3,@(12,R15)
-        cave.extend_from_slice(&encode(&MovLLoadPostInc { rm: Reg(15), rn: r0 }).to_le_bytes()); // 46: MOV.L @R15+,R0
+        cave.extend_from_slice(&encode_instruction(&MovLDispStore { disp: 3, rm: r3, rn: Register::R15 }).to_le_bytes()); // 44: MOV.L R3,@(12,R15)
+        cave.extend_from_slice(&encode_instruction(&MovLLoadPostInc { rm: Register::R15, rn: r0 }).to_le_bytes()); // 46: MOV.L @R15+,R0
         // BRA → 0x3E2C. PC=0x3DAC+48=0x3DDC. disp=(0x3E2C-0x3DE0)/2=38
-        cave.extend_from_slice(&encode(&Bra { disp: 38 }).to_le_bytes());                 // 48: BRA → 0x3E2C disp=38
-        cave.extend_from_slice(&encode(&Nop).to_le_bytes());                              // 50: NOP
+        cave.extend_from_slice(&encode_instruction(&Bra { disp: 38 }).to_le_bytes());                 // 48: BRA → 0x3E2C disp=38
+        cave.extend_from_slice(&encode_instruction(&Nop).to_le_bytes());                              // 50: NOP
 
         assert_eq!(cave.len(), 52, "R5 케이브 크기 불일치: {}", cave.len());
         bin[R5_CAVE_FILE..R5_CAVE_FILE + cave.len()].copy_from_slice(&cave);
@@ -328,15 +328,15 @@ pub fn apply_space_patch(bin: &mut [u8]) -> Result<()> {
 
     // ── 1. 이스케이프 체크 리다이렉트 (0x0D3E60, 6바이트) ──
     {
-        let jp_extu = encode(&ExtuB { rm: r0, rn: r0 }).to_le_bytes();
+        let jp_extu = encode_instruction(&ExtuB { rm: r0, rn: r0 }).to_le_bytes();
         ensure!(
             bin[ESCAPE_CHECK_FILE] == jp_extu[0] && bin[ESCAPE_CHECK_FILE + 1] == jp_extu[1],
             "이스케이프 체크(0x{:06X}) JP 바이트 불일치: {:02X}{:02X}",
             ESCAPE_CHECK_FILE, bin[ESCAPE_CHECK_FILE], bin[ESCAPE_CHECK_FILE + 1]
         );
-        let bra_instr = encode(&Bra { disp: 34 }).to_le_bytes();  // → 0x3EA8
-        let extu_instr = encode(&ExtuB { rm: r0, rn: r0 }).to_le_bytes();
-        let nop_instr = encode(&Nop).to_le_bytes();
+        let bra_instr = encode_instruction(&Bra { disp: 34 }).to_le_bytes();  // → 0x3EA8
+        let extu_instr = encode_instruction(&ExtuB { rm: r0, rn: r0 }).to_le_bytes();
+        let nop_instr = encode_instruction(&Nop).to_le_bytes();
         bin[ESCAPE_CHECK_FILE..ESCAPE_CHECK_FILE + 2].copy_from_slice(&bra_instr);
         bin[ESCAPE_CHECK_FILE + 2..ESCAPE_CHECK_FILE + 4].copy_from_slice(&extu_instr);
         bin[ESCAPE_CHECK_FILE + 4..ESCAPE_CHECK_FILE + 6].copy_from_slice(&nop_instr);
@@ -360,12 +360,12 @@ pub fn apply_space_patch(bin: &mut [u8]) -> Result<()> {
         // Space handler를 dead code pool(0x0D3D70)에 배치
         {
             let mut sp = Vec::new();
-            sp.extend_from_slice(&encode(&Fadd { frm: FReg(15), frn: FReg(14) }).to_le_bytes()); // 0: FADD FR15,FR14
-            sp.extend_from_slice(&encode(&AddImm { imm: 1, rn: r13 }).to_le_bytes());            // 2: ADD #1,R13
-            sp.extend_from_slice(&encode(&AddImm { imm: 1, rn: r12 }).to_le_bytes());            // 4: ADD #1,R12
+            sp.extend_from_slice(&encode_instruction(&Fadd { frm: FloatRegister::new(15).expect("valid SH-4 float register"), frn: FloatRegister::new(14).expect("valid SH-4 float register") }).to_le_bytes()); // 0: FADD FR15,FR14
+            sp.extend_from_slice(&encode_instruction(&AddImm { imm: 1, rn: r13 }).to_le_bytes());            // 2: ADD #1,R13
+            sp.extend_from_slice(&encode_instruction(&AddImm { imm: 1, rn: r12 }).to_le_bytes());            // 4: ADD #1,R12
             // 6: BRA → 0x3F5E  PC=0x3D76, disp=(0x3F5E-0x3D7A)/2=484/2=242
-            sp.extend_from_slice(&encode(&Bra { disp: 242 }).to_le_bytes());
-            sp.extend_from_slice(&encode(&Nop).to_le_bytes());                                    // 8: NOP (delay)
+            sp.extend_from_slice(&encode_instruction(&Bra { disp: 242 }).to_le_bytes());
+            sp.extend_from_slice(&encode_instruction(&Nop).to_le_bytes());                                    // 8: NOP (delay)
             bin[SPACE_HANDLER_FILE..SPACE_HANDLER_FILE + sp.len()].copy_from_slice(&sp);
         }
 
@@ -374,24 +374,24 @@ pub fn apply_space_patch(bin: &mut [u8]) -> Result<()> {
         // 0x20→space(BRA 0x3D70), fall-through→ASCII
         let mut cave = Vec::new();
         // 0: CMP/EQ #0x5C
-        cave.extend_from_slice(&encode(&CmpEqImm { imm: 0x5C }).to_le_bytes());
+        cave.extend_from_slice(&encode_instruction(&CmpEqImm { imm: 0x5C }).to_le_bytes());
         // 2: BT → 0x3E66  PC=0x3EAA, disp=(0x3E66-0x3EAE)/2=-36
-        cave.extend_from_slice(&encode(&Bt { disp: -36 }).to_le_bytes());
+        cave.extend_from_slice(&encode_instruction(&Bt { disp: -36 }).to_le_bytes());
         // 4: MOV #-128,R1
-        cave.extend_from_slice(&encode(&MovImm { imm: -128, rn: r1 }).to_le_bytes());
+        cave.extend_from_slice(&encode_instruction(&MovImm { imm: -128, rn: r1 }).to_le_bytes());
         // 6: EXTU.B R1,R1
-        cave.extend_from_slice(&encode(&ExtuB { rm: r1, rn: r1 }).to_le_bytes());
+        cave.extend_from_slice(&encode_instruction(&ExtuB { rm: r1, rn: r1 }).to_le_bytes());
         // 8: CMP/HS R1,R0
-        cave.extend_from_slice(&encode(&CmpHs { rm: r1, rn: r0 }).to_le_bytes());
+        cave.extend_from_slice(&encode_instruction(&CmpHs { rm: r1, rn: r0 }).to_le_bytes());
         // 10: BT → 0x3EE2 (2-byte handler)  disp=(0x3EE2-0x3EB6)/2=22
         //     2-byte handler 내부 BSR이 JP 폴백 라우터를 경유하여 0x82/0x83 분기
-        cave.extend_from_slice(&encode(&Bt { disp: 22 }).to_le_bytes());
+        cave.extend_from_slice(&encode_instruction(&Bt { disp: 22 }).to_le_bytes());
         // 12: CMP/EQ #0x20
-        cave.extend_from_slice(&encode(&CmpEqImm { imm: 0x20 }).to_le_bytes());
+        cave.extend_from_slice(&encode_instruction(&CmpEqImm { imm: 0x20 }).to_le_bytes());
         // 14: BF → ASCII(18)  disp=(18-14-4)/2=0
-        cave.extend_from_slice(&encode(&Bf { disp: 0 }).to_le_bytes());
+        cave.extend_from_slice(&encode_instruction(&Bf { disp: 0 }).to_le_bytes());
         // 16: BRA → space(0x3D70)  PC=0x3EB8, disp=(0x3D70-0x3EBC)/2=-166
-        cave.extend_from_slice(&encode(&Bra { disp: -166 }).to_le_bytes());
+        cave.extend_from_slice(&encode_instruction(&Bra { disp: -166 }).to_le_bytes());
         // — ASCII 1-byte handler —
         // instruction 16(BRA→space)의 delay slot = instruction 18.
         // space 경로는 R0을 사용하지 않으므로 ADD 변경은 space에 무해.
@@ -400,11 +400,11 @@ pub fn apply_space_patch(bin: &mut [u8]) -> Result<()> {
         // FONTDRAW row 11 = "1234567890" → slot 160='1', 169='0'
         // ASCII '0'-'9' 회전 매핑: digit_routine(dead code)에서 처리.
         // 18: ADD #-48,R0  (R0 = ascii - 0x30 = digit 0-9; space delay slot에 무해)
-        cave.extend_from_slice(&encode(&AddImm { imm: -48, rn: r0 }).to_le_bytes());
+        cave.extend_from_slice(&encode_instruction(&AddImm { imm: -48, rn: r0 }).to_le_bytes());
         // 20: BRA → digit_rotate(0x3D50)  PC=0x3EBC, disp=(0x3D50-0x3EC0)/2=-184
-        cave.extend_from_slice(&encode(&Bra { disp: -184 }).to_le_bytes());
+        cave.extend_from_slice(&encode_instruction(&Bra { disp: -184 }).to_le_bytes());
         // 22: ADD #-1,R12  (delay slot: R12 -= 1, 정상 경로 ADD #2와 합산 → net +1)
-        cave.extend_from_slice(&encode(&AddImm { imm: -1, rn: r12 }).to_le_bytes());
+        cave.extend_from_slice(&encode_instruction(&AddImm { imm: -1, rn: r12 }).to_le_bytes());
         assert_eq!(cave.len(), 24);
         bin[CODE_CAVE_FILE..CODE_CAVE_FILE + cave.len()].copy_from_slice(&cave);
     }
@@ -422,23 +422,23 @@ pub fn apply_space_patch(bin: &mut [u8]) -> Result<()> {
         );
         let mut dr = Vec::new();
         // 0: TST R0,R0  — digit == 0 ?
-        dr.extend_from_slice(&encode(&Tst { rm: r0, rn: r0 }).to_le_bytes());
+        dr.extend_from_slice(&encode_instruction(&Tst { rm: r0, rn: r0 }).to_le_bytes());
         // 2: BF → not_zero (offset 6)  disp=(6-2-4)/2=0
-        dr.extend_from_slice(&encode(&Bf { disp: 0 }).to_le_bytes());
+        dr.extend_from_slice(&encode_instruction(&Bf { disp: 0 }).to_le_bytes());
         // 4: ADD #10,R0  — 0 → 10
-        dr.extend_from_slice(&encode(&AddImm { imm: 10, rn: r0 }).to_le_bytes());
+        dr.extend_from_slice(&encode_instruction(&AddImm { imm: 10, rn: r0 }).to_le_bytes());
         // not_zero:
         // 6: ADD #-1,R0  — 10→9, 1→0, ..., 9→8
-        dr.extend_from_slice(&encode(&AddImm { imm: -1, rn: r0 }).to_le_bytes());
+        dr.extend_from_slice(&encode_instruction(&AddImm { imm: -1, rn: r0 }).to_le_bytes());
         // 8: ADD #127,R0  — +127
-        dr.extend_from_slice(&encode(&AddImm { imm: 127, rn: r0 }).to_le_bytes());
+        dr.extend_from_slice(&encode_instruction(&AddImm { imm: 127, rn: r0 }).to_le_bytes());
         // 10: ADD #33,R0  — +33, 합산 +160 → slot = 160 + rotated_digit
-        dr.extend_from_slice(&encode(&AddImm { imm: 33, rn: r0 }).to_le_bytes());
+        dr.extend_from_slice(&encode_instruction(&AddImm { imm: 33, rn: r0 }).to_le_bytes());
         // 12: BRA → rendering(0x3EF4)  PC=0x3D5C, disp=(0x3EF4-0x3D60)/2=202
         //     (R12 보정은 이미 code cave delay slot에서 완료)
-        dr.extend_from_slice(&encode(&Bra { disp: 202 }).to_le_bytes());
+        dr.extend_from_slice(&encode_instruction(&Bra { disp: 202 }).to_le_bytes());
         // 14: NOP (delay slot)
-        dr.extend_from_slice(&encode(&Nop).to_le_bytes());
+        dr.extend_from_slice(&encode_instruction(&Nop).to_le_bytes());
         assert_eq!(dr.len(), DIGIT_ROTATE_SIZE);
         bin[DIGIT_ROTATE_FILE..DIGIT_ROTATE_FILE + dr.len()].copy_from_slice(&dr);
     }
@@ -452,9 +452,9 @@ pub fn apply_space_patch(bin: &mut [u8]) -> Result<()> {
     // 그 외 ≥0x80     → BRA JP 한자 컨버터(0x3926, dead code에 원본 무사)
     // 버튼설정 1P/SP/↶↷ 등 Shift-JIS 한자를 게임이 런타임에 쓰는 경우 정상 처리.
     {
-        let r0 = Reg(0);
-        let r1 = Reg(1);
-        let r4 = Reg(4);
+        let r0 = Register::R0;
+        let r1 = Register::R1;
+        let r4 = Register::R4;
         ensure!(
             bin[JP_FALLBACK_FILE] == 0x00 || bin[JP_FALLBACK_FILE] == 0x09,
             "JP 폴백 라우터(0x{:06X}) 영역이 free가 아님: {:02X}",
@@ -462,42 +462,42 @@ pub fn apply_space_patch(bin: &mut [u8]) -> Result<()> {
         );
         let mut fb = Vec::new();
         // 0: MOV R4,R0
-        fb.extend_from_slice(&encode(&MovReg { rm: r4, rn: r0 }).to_le_bytes());
+        fb.extend_from_slice(&encode_instruction(&MovReg { rm: r4, rn: r0 }).to_le_bytes());
         // 2: SHLR8 R0
-        fb.extend_from_slice(&encode(&Shlr8 { rn: r0 }).to_le_bytes());
+        fb.extend_from_slice(&encode_instruction(&Shlr8 { rn: r0 }).to_le_bytes());
         // 4: EXTU.B R0,R0  → R0 = prefix byte
-        fb.extend_from_slice(&encode(&ExtuB { rm: r0, rn: r0 }).to_le_bytes());
+        fb.extend_from_slice(&encode_instruction(&ExtuB { rm: r0, rn: r0 }).to_le_bytes());
         // 6: MOV #-126,R1
-        fb.extend_from_slice(&encode(&MovImm { imm: -126, rn: r1 }).to_le_bytes());
+        fb.extend_from_slice(&encode_instruction(&MovImm { imm: -126, rn: r1 }).to_le_bytes());
         // 8: EXTU.B R1,R1  → R1 = 0x82
-        fb.extend_from_slice(&encode(&ExtuB { rm: r1, rn: r1 }).to_le_bytes());
+        fb.extend_from_slice(&encode_instruction(&ExtuB { rm: r1, rn: r1 }).to_le_bytes());
         // 10: CMP/EQ R1,R0  → prefix == 0x82?
-        fb.extend_from_slice(&encode(&CmpEq { rm: r1, rn: r0 }).to_le_bytes());
+        fb.extend_from_slice(&encode_instruction(&CmpEq { rm: r1, rn: r0 }).to_le_bytes());
         // 12: BT ko_jmp(24)  disp=(24-16)/2=4
-        fb.extend_from_slice(&encode(&Bt { disp: 4 }).to_le_bytes());
+        fb.extend_from_slice(&encode_instruction(&Bt { disp: 4 }).to_le_bytes());
         // 14: ADD #1,R1  → R1 = 0x83
-        fb.extend_from_slice(&encode(&AddImm { imm: 1, rn: r1 }).to_le_bytes());
+        fb.extend_from_slice(&encode_instruction(&AddImm { imm: 1, rn: r1 }).to_le_bytes());
         // 16: CMP/EQ R1,R0  → prefix == 0x83?
-        fb.extend_from_slice(&encode(&CmpEq { rm: r1, rn: r0 }).to_le_bytes());
+        fb.extend_from_slice(&encode_instruction(&CmpEq { rm: r1, rn: r0 }).to_le_bytes());
         // 18: BT ko_jmp(24)  disp=(24-22)/2=1
-        fb.extend_from_slice(&encode(&Bt { disp: 1 }).to_le_bytes());
+        fb.extend_from_slice(&encode_instruction(&Bt { disp: 1 }).to_le_bytes());
         // — JP 경로 → tail call JP 한자 컨버터 —
         // 20: BRA jp_jmp(28)  disp=(28-24)/2=2
-        fb.extend_from_slice(&encode(&Bra { disp: 2 }).to_le_bytes());
+        fb.extend_from_slice(&encode_instruction(&Bra { disp: 2 }).to_le_bytes());
         // 22: NOP (delay slot of BRA at 20)
-        fb.extend_from_slice(&encode(&Nop).to_le_bytes());
+        fb.extend_from_slice(&encode_instruction(&Nop).to_le_bytes());
         // — ko_jmp: tail call KO 컨버터 —
         // 24: BRA ko_converter(0x3D80)  PC=DC(0x3C80+24)=0x3C98
         //     disp=(0x3D80-(0x3C98+4))/2 = 0xE4/2 = 114
-        fb.extend_from_slice(&encode(&Bra { disp: 114 }).to_le_bytes());
+        fb.extend_from_slice(&encode_instruction(&Bra { disp: 114 }).to_le_bytes());
         // 26: NOP (delay slot)
-        fb.extend_from_slice(&encode(&Nop).to_le_bytes());
+        fb.extend_from_slice(&encode_instruction(&Nop).to_le_bytes());
         // — jp_jmp: tail call JP 한자 컨버터 —
         // 28: BRA jp_kanji(0x3920)  PC=DC(0x3C80+28)=0x3C9C
         //     disp=(0x3920-(0x3C9C+4))/2 = (-0x380)/2 = -448
-        fb.extend_from_slice(&encode(&Bra { disp: -448 }).to_le_bytes());
+        fb.extend_from_slice(&encode_instruction(&Bra { disp: -448 }).to_le_bytes());
         // 30: NOP (delay slot)
-        fb.extend_from_slice(&encode(&Nop).to_le_bytes());
+        fb.extend_from_slice(&encode_instruction(&Nop).to_le_bytes());
 
         assert_eq!(fb.len(), JP_FALLBACK_SIZE, "JP 폴백 라우터 크기 불일치: {}", fb.len());
         bin[JP_FALLBACK_FILE..JP_FALLBACK_FILE + fb.len()].copy_from_slice(&fb);
@@ -508,7 +508,7 @@ pub fn apply_space_patch(bin: &mut [u8]) -> Result<()> {
     // 원래: BSR sub_8C0E3D80 (KO 컨버터 직접 호출)
     // 변경: BSR JP 폴백 라우터(0x3C80) → prefix 체크 후 KO/JP tail call 분기
     {
-        let original_bsr = encode(&Bsr { disp: -186 }).to_le_bytes();
+        let original_bsr = encode_instruction(&Bsr { disp: -186 }).to_le_bytes();
         ensure!(
             bin[RENDERER_BSR_FILE] == original_bsr[0] && bin[RENDERER_BSR_FILE + 1] == original_bsr[1],
             "렌더러 BSR(0x{:06X}) 바이트 불일치: {:02X}{:02X} (expected {:02X}{:02X})",
@@ -516,7 +516,7 @@ pub fn apply_space_patch(bin: &mut [u8]) -> Result<()> {
             original_bsr[0], original_bsr[1]
         );
         // BSR → 0x3C80  PC=0x3EF0, disp=(0x3C80-(0x3EF0+4))/2 = (-0x274)/2 = -314
-        let new_bsr = encode(&Bsr { disp: -314 }).to_le_bytes();
+        let new_bsr = encode_instruction(&Bsr { disp: -314 }).to_le_bytes();
         bin[RENDERER_BSR_FILE..RENDERER_BSR_FILE + 2].copy_from_slice(&new_bsr);
     }
 

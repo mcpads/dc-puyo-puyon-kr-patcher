@@ -47,7 +47,7 @@ pub struct FontAtlas {
 pub const BANK_SIZES: [usize; 3] = [80, 80, 128];
 
 /// 뱅크별 텍스처 크기: [(width, height); 3].
-pub const BANK_TEXTURES: [(u32, u32); 3] = [(512, 256), (512, 256), (512, 512)];
+pub const BANK_TEXTURES: [(u32, u32); 3] = [(512, 256), (512, 256), (512, 256)];
 
 /// 뱅크별 글리프 인덱스 시작 오프셋 (누적합).
 pub const BANK_OFFSETS: [u16; 3] = [0, 80, 160];
@@ -57,25 +57,61 @@ pub const BANK_OFFSETS: [u16; 3] = [0, 80, 160];
 pub const NUMBER_BASE: u16 = (BANK_SIZES[0] + BANK_SIZES[1] + BANK_SIZES[2]) as u16;
 
 // ---------------------------------------------------------------------------
-// 확장 슬롯 상수 — KANJI ext (332+) + HIRA ext (460+)
+// 확장 슬롯 상수 — 추가 텍스처 등록 없이 기존 물리 슬롯 재사용
 // ---------------------------------------------------------------------------
 
-/// KANJI ext 시작 인덱스 (NUMBER 44슬롯 뒤).
-pub const KANJI_EXT_BASE: u16 = NUMBER_BASE + 44;
+/// 원본 NUMBER 라우팅 엔트리 수.
+pub const NUMBER_ORIGINAL_SLOTS: usize = 44;
 
-/// KANJI ext 슬롯 수 (KANJI 512×512 하반부, rows 8-15).
-pub const KANJI_EXT_SLOTS: usize = 128;
+/// HIRA 숨은 물리 슬롯 시작. 원본은 0-79만 쓰지만 텍스처는 128칸이다.
+pub const HIDDEN_BANK_SLOT_START: usize = 80;
 
-/// HIRA ext 시작 인덱스 (KANJI ext 뒤).
-pub const HIRA_EXT_BASE: u16 = KANJI_EXT_BASE + KANJI_EXT_SLOTS as u16;
+/// HIRA ext 시작 인덱스 (원본 332개 라우팅 엔트리 뒤).
+pub const HIRA_EXT_BASE: u16 = NUMBER_BASE + NUMBER_ORIGINAL_SLOTS as u16;
 
 /// HIRA ext 슬롯 수 (HIRA 512×256 하반부, rows 5-7).
 pub const HIRA_EXT_SLOTS: usize = 48;
 
+/// KATA ext 시작 인덱스.
+pub const KATA_EXT_BASE: u16 = HIRA_EXT_BASE + HIRA_EXT_SLOTS as u16;
+
+/// KATA ext 슬롯 수 (KATA 512×256 하반부, rows 5-7).
+pub const KATA_EXT_SLOTS: usize = 48;
+
+/// NUMBER ext 시작 인덱스.
+pub const NUMBER_EXT_BASE: u16 = KATA_EXT_BASE + KATA_EXT_SLOTS as u16;
+
+/// NUMBER ext 슬롯 수. 원본 NUMBER의 안전한 빈 영역은 row 5 col 4 이후뿐이다.
+pub const NUMBER_EXT_SLOTS: usize = 20;
+
+/// 스토리 렌더러의 공백 글리프. `0x013C = NUMBER_BASE + 28`.
+pub const NUMBER_SPACE_SLOT: usize = 28;
+
+/// NUMBER ext가 사용할 물리 슬롯.
+/// 원본 기호/특수 글리프가 직접 참조하는 slot 0-43은 모두 보존한다.
+pub const NUMBER_EXT_PHYSICAL_SLOTS: [usize; NUMBER_EXT_SLOTS] = [
+    44, 45, 46, 47, 48, 49, 50, 51,
+    52, 53, 54, 55, 56, 57, 58, 59,
+    60, 61, 62, 63,
+];
+
+/// NUMBER에서 원본 픽셀 대신 KO 폰트로 다시 그릴 일반 문자 슬롯.
+/// 숫자/구두점/공백/말줄임표는 한글 글리프와 스타일을 맞추고,
+/// 하트/별/음표/도형/이모지 아이콘 영역(slot 30-43)은 원본을 보존한다.
+pub const NUMBER_FONT_REBUILD_PHYSICAL_SLOTS: [usize; 30] = [
+    0, 1, 2, 3, 4, 5, 6, 7,
+    8, 9, 10, 11, 12, 13, 14, 15,
+    16, 17, 18, 19, 20, 21, 22, 23,
+    24, 25, 26, 27, 28, 29,
+];
+
+/// 확장 후 라우팅 테이블 엔트리 수.
+pub const ROUTED_GLYPH_COUNT: usize = NUMBER_EXT_BASE as usize + NUMBER_EXT_SLOTS;
+
 /// 한글 전체 용량 (NUMBER 제외).
 pub const TOTAL_KO_CAPACITY: usize =
     BANK_SIZES[0] + BANK_SIZES[1] + BANK_SIZES[2]
-    + KANJI_EXT_SLOTS + HIRA_EXT_SLOTS;
+    + HIRA_EXT_SLOTS + KATA_EXT_SLOTS + NUMBER_EXT_SLOTS;
 
 /// 원본 ROM의 뱅크 레이아웃 (패치 전 검증용).
 pub mod original {
@@ -99,8 +135,8 @@ impl GlyphMapping {
     /// 아틀라스 배치 결과 + 특수 문자로 매핑 생성.
     ///
     /// 원본 뱅크(HIRA 0-79, KATA 80-159, KANJI 160-287)에 더해
-    /// 확장 슬롯(KANJI ext 332-459, HIRA ext 460-507)도 매핑한다.
-    pub fn from_atlases(atlases: &[FontAtlas]) -> Self {
+    /// HIRA/KATA 숨은 행과 NUMBER 재사용 슬롯도 매핑한다.
+    pub fn from_atlases(atlases: &[FontAtlas], number_atlas: &FontAtlas) -> Self {
         let mut char_to_index = HashMap::new();
         let mut index_to_char = HashMap::new();
 
@@ -117,29 +153,38 @@ impl GlyphMapping {
             }
         }
 
-        // KANJI ext: atlas[2] slots 128+ → glyph index 332+
-        if atlases.len() > 2 {
-            let kanji = &atlases[2];
-            for i in 0..KANJI_EXT_SLOTS.min(kanji.chars.len().saturating_sub(BANK_SIZES[2])) {
-                let slot = BANK_SIZES[2] + i;
-                if let Some(ch) = kanji.chars[slot] {
-                    let index = KANJI_EXT_BASE + i as u16;
+        // HIRA ext: atlas[0] slots 80-127 → glyph index 332+
+        if !atlases.is_empty() {
+            let hira = &atlases[0];
+            for i in 0..HIRA_EXT_SLOTS.min(hira.chars.len().saturating_sub(HIDDEN_BANK_SLOT_START)) {
+                let slot = HIDDEN_BANK_SLOT_START + i;
+                if let Some(ch) = hira.chars[slot] {
+                    let index = HIRA_EXT_BASE + i as u16;
                     char_to_index.entry(ch).or_insert(index);
                     index_to_char.entry(index).or_insert(ch);
                 }
             }
         }
 
-        // HIRA ext: atlas[0] slots 80+ → glyph index 460+
-        if !atlases.is_empty() {
-            let hira = &atlases[0];
-            for i in 0..HIRA_EXT_SLOTS.min(hira.chars.len().saturating_sub(BANK_SIZES[0])) {
-                let slot = BANK_SIZES[0] + i;
-                if let Some(ch) = hira.chars[slot] {
-                    let index = HIRA_EXT_BASE + i as u16;
+        // KATA ext: atlas[1] slots 80-127 → glyph index 380+
+        if atlases.len() > 1 {
+            let kata = &atlases[1];
+            for i in 0..KATA_EXT_SLOTS.min(kata.chars.len().saturating_sub(HIDDEN_BANK_SLOT_START)) {
+                let slot = HIDDEN_BANK_SLOT_START + i;
+                if let Some(ch) = kata.chars[slot] {
+                    let index = KATA_EXT_BASE + i as u16;
                     char_to_index.entry(ch).or_insert(index);
                     index_to_char.entry(index).or_insert(ch);
                 }
+            }
+        }
+
+        // NUMBER ext: selected physical slots → glyph index 428+
+        for (i, &slot) in NUMBER_EXT_PHYSICAL_SLOTS.iter().enumerate() {
+            if let Some(Some(ch)) = number_atlas.chars.get(slot) {
+                let index = NUMBER_EXT_BASE + i as u16;
+                char_to_index.entry(*ch).or_insert(index);
+                index_to_char.entry(index).or_insert(*ch);
             }
         }
 
@@ -150,6 +195,9 @@ impl GlyphMapping {
 
         // NUMBER 텍스처 역매핑 (원본 ROM에 이미 존재하는 글리프)
         for &(slot, ch) in NUMBER_SLOTS {
+            if NUMBER_EXT_PHYSICAL_SLOTS.contains(&slot) {
+                continue;
+            }
             let index = NUMBER_BASE + slot as u16;
             char_to_index.entry(ch).or_insert(index);
             index_to_char.entry(index).or_insert(ch);
@@ -249,18 +297,19 @@ fn extract_render_chars_from_json_freq(
     }
 }
 
-/// TTF 폰트를 로드하고 HIRA/KATA/KANJI 아틀라스를 생성한다.
+/// TTF 폰트를 로드하고 HIRA/KATA/KANJI/NUMBER 아틀라스를 생성한다.
 ///
 /// 뱅크 레이아웃 (원본 + 확장):
-/// - HIRA: 80슬롯 (인덱스 0-79) + ext 48슬롯 (인덱스 460-507), 512×256
-/// - KATA: 80슬롯 (인덱스 80-159), 512×256
-/// - KANJI: 128슬롯 (인덱스 160-287) + ext 128슬롯 (인덱스 332-459), 512×512
-///   총 464슬롯.
+/// - HIRA: 80슬롯 (인덱스 0-79) + ext 48슬롯 (인덱스 332-379), 512×256
+/// - KATA: 80슬롯 (인덱스 80-159) + ext 48슬롯 (인덱스 380-427), 512×256
+/// - KANJI: 128슬롯 (인덱스 160-287), 512×256
+/// - NUMBER: 원본 기호 + ext 20슬롯 (인덱스 428-447), 256×256
+///   총 404슬롯. 추가 텍스처 등록은 하지 않는다.
 pub fn generate_atlases(
     font: &fontdue::Font,
     chars: &[char],
     config: &FontConfig,
-) -> Result<(Vec<FontAtlas>, GlyphMapping)> {
+) -> Result<(Vec<FontAtlas>, FontAtlas, GlyphMapping)> {
 
     let tex_names = ["HIRA", "KATA", "KANJI"];
     let original_capacity: usize = BANK_SIZES.iter().sum();
@@ -305,47 +354,37 @@ pub fn generate_atlases(
         char_cursor += chars_to_place;
     }
 
-    // Phase 2: KANJI ext (chars[288..416] → KANJI atlas slots 128-255)
-    let kanji_ext_count = KANJI_EXT_SLOTS.min(chars.len().saturating_sub(char_cursor));
-    if kanji_ext_count > 0 {
-        let kanji = &mut atlases[2];
-        let cols = kanji.columns;
-        for i in 0..kanji_ext_count {
-            let ch = chars[char_cursor + i];
-            let slot = BANK_SIZES[2] + i;
-            let cell = render_glyph_cell(font, ch, config);
-            let col = (slot as u32) % cols;
-            let row = (slot as u32) / cols;
-            blit_cell(&mut kanji.rgba, kanji.width,
-                      col * config.cell_size, row * config.cell_size,
-                      &cell, config.cell_size);
-            kanji.chars[slot] = Some(ch);
-        }
-        println!("  KANJI ext — {}개 글리프 배치 (슬롯 {}~{})",
-            kanji_ext_count, BANK_SIZES[2], BANK_SIZES[2] + kanji_ext_count - 1);
-        char_cursor += kanji_ext_count;
-    }
+    // Phase 2: HIRA ext (chars[288..336] → HIRA atlas slots 80-127)
+    place_bank_ext(
+        font,
+        config,
+        chars,
+        &mut char_cursor,
+        &mut atlases[0],
+        HIDDEN_BANK_SLOT_START,
+        HIRA_EXT_SLOTS,
+        "HIRA ext",
+    );
 
-    // Phase 3: HIRA ext (chars[416..464] → HIRA atlas slots 80-127)
-    let hira_ext_count = HIRA_EXT_SLOTS.min(chars.len().saturating_sub(char_cursor));
-    if hira_ext_count > 0 {
-        let hira = &mut atlases[0];
-        let cols = hira.columns;
-        for i in 0..hira_ext_count {
-            let ch = chars[char_cursor + i];
-            let slot = BANK_SIZES[0] + i;
-            let cell = render_glyph_cell(font, ch, config);
-            let col = (slot as u32) % cols;
-            let row = (slot as u32) / cols;
-            blit_cell(&mut hira.rgba, hira.width,
-                      col * config.cell_size, row * config.cell_size,
-                      &cell, config.cell_size);
-            hira.chars[slot] = Some(ch);
-        }
-        println!("  HIRA ext — {}개 글리프 배치 (슬롯 {}~{})",
-            hira_ext_count, BANK_SIZES[0], BANK_SIZES[0] + hira_ext_count - 1);
-        char_cursor += hira_ext_count;
-    }
+    // Phase 3: KATA ext (chars[336..384] → KATA atlas slots 80-127)
+    place_bank_ext(
+        font,
+        config,
+        chars,
+        &mut char_cursor,
+        &mut atlases[1],
+        HIDDEN_BANK_SLOT_START,
+        KATA_EXT_SLOTS,
+        "KATA ext",
+    );
+
+    // Phase 4: NUMBER ext (chars[384..404] → safe NUMBER blank tail slots)
+    let number_ext_count = NUMBER_EXT_SLOTS.min(chars.len().saturating_sub(char_cursor));
+    let number_ext_chars: Vec<char> =
+        chars[char_cursor..char_cursor + number_ext_count].to_vec();
+    char_cursor += number_ext_count;
+    let number_atlas = generate_number_atlas(font, config, &number_ext_chars)
+        .context("NUMBER 아틀라스 생성 실패")?;
 
     if chars.len() > TOTAL_KO_CAPACITY {
         let overflow = chars.len() - TOTAL_KO_CAPACITY;
@@ -354,11 +393,43 @@ pub fn generate_atlases(
         let placed = char_cursor.min(chars.len());
         println!("  총 {}개 글리프 배치 / {}슬롯 가용 (원본 {} + 확장 {})",
             placed, TOTAL_KO_CAPACITY, original_capacity,
-            KANJI_EXT_SLOTS + HIRA_EXT_SLOTS);
+            HIRA_EXT_SLOTS + KATA_EXT_SLOTS + NUMBER_EXT_SLOTS);
     }
 
-    let mapping = GlyphMapping::from_atlases(&atlases);
-    Ok((atlases, mapping))
+    let mapping = GlyphMapping::from_atlases(&atlases, &number_atlas);
+    Ok((atlases, number_atlas, mapping))
+}
+
+fn place_bank_ext(
+    font: &fontdue::Font,
+    config: &FontConfig,
+    chars: &[char],
+    char_cursor: &mut usize,
+    atlas: &mut FontAtlas,
+    start_slot: usize,
+    capacity: usize,
+    label: &str,
+) {
+    let count = capacity.min(chars.len().saturating_sub(*char_cursor));
+    if count == 0 {
+        return;
+    }
+
+    let cols = atlas.columns;
+    for i in 0..count {
+        let ch = chars[*char_cursor + i];
+        let slot = start_slot + i;
+        let cell = render_glyph_cell(font, ch, config);
+        let col = (slot as u32) % cols;
+        let row = (slot as u32) / cols;
+        blit_cell(&mut atlas.rgba, atlas.width,
+                  col * config.cell_size, row * config.cell_size,
+                  &cell, config.cell_size);
+        atlas.chars[slot] = Some(ch);
+    }
+    println!("  {} — {}개 글리프 배치 (슬롯 {}~{})",
+        label, count, start_slot, start_slot + count - 1);
+    *char_cursor += count;
 }
 
 /// 단일 글리프를 32×32 RGBA 셀로 렌더링 (흰색 채움 + 검은 윤곽선).
@@ -477,7 +548,7 @@ pub fn atlas_to_pvr_bytes(atlas: &FontAtlas) -> Vec<u8> {
 }
 
 /// FontAtlas를 PVR(ARGB1555 SquareTwiddled) 바이트 데이터로 변환.
-/// 정사각형 텍스처용 (NUMBER 256×256, KANJI 512×512 등).
+/// 정사각형 텍스처용 (NUMBER 256×256 등).
 pub fn atlas_to_pvr_twiddled_bytes(atlas: &FontAtlas) -> Vec<u8> {
     assert_eq!(atlas.width, atlas.height, "twiddled PVR은 정사각형이어야 합니다");
     let w = atlas.width as usize;
@@ -533,17 +604,19 @@ pub const NUMBER_SLOTS: &[(usize, char)] = &[
     (10, '!'), (11, '"'), (12, '#'), (13, '$'), (14, '%'), (15, '&'),
     (16, '('), (17, ')'), (18, '?'), (19, '「'), (20, '」'),
     (21, '~'), (22, '.'), (23, ','), (24, '・'),
-    (27, '-'), (29, '…'), (30, '♥'), (31, '☆'),
+    (25, '"'), (26, '~'),
+    (27, '-'), (28, ' '), (29, '…'), (30, '♥'), (31, '☆'),
     (32, '★'), (33, '♪'), (34, '○'), (35, '●'), (36, '×'),
     (37, '△'), (38, '□'),
 ];
 
 /// NUMBER 텍스처를 한글 폰트로 리렌더링.
 /// 256×256, 8×8 그리드(32×32 셀), 64 슬롯.
-/// 기존 NUMBER_CHARS 위치를 그대로 유지.
+/// 원본 기호/특수 글리프 영역을 보존하고, 안전한 빈 tail 20슬롯만 한글 ext로 재사용한다.
 pub fn generate_number_atlas(
     font: &fontdue::Font,
     config: &FontConfig,
+    ext_chars: &[char],
 ) -> Result<FontAtlas> {
 
     let tex_w = 256u32;
@@ -557,6 +630,9 @@ pub fn generate_number_atlas(
 
     let mut rendered = 0;
     for &(slot, ch) in NUMBER_SLOTS {
+        if NUMBER_EXT_PHYSICAL_SLOTS.contains(&slot) {
+            continue;
+        }
         if slot >= total_slots {
             continue;
         }
@@ -570,7 +646,24 @@ pub fn generate_number_atlas(
         rendered += 1;
     }
 
-    println!("  NUMBER — {}개 기호 렌더링 ({}×{}, {}슬롯)", rendered, tex_w, tex_h, total_slots);
+    let mut ext_rendered = 0;
+    for (i, &ch) in ext_chars.iter().take(NUMBER_EXT_SLOTS).enumerate() {
+        let slot = NUMBER_EXT_PHYSICAL_SLOTS[i];
+        if slot >= total_slots {
+            continue;
+        }
+        let cell = render_glyph_cell(font, ch, config);
+        let col = (slot as u32) % cols;
+        let row = (slot as u32) / cols;
+        let dx = col * config.cell_size;
+        let dy = row * config.cell_size;
+        blit_cell(&mut rgba, tex_w, dx, dy, &cell, config.cell_size);
+        slot_chars[slot] = Some(ch);
+        ext_rendered += 1;
+    }
+
+    println!("  NUMBER — {}개 기호 보존 + {}개 ext 렌더링 ({}×{}, {}슬롯)",
+        rendered, ext_rendered, tex_w, tex_h, total_slots);
 
     Ok(FontAtlas {
         name: "NUMBER".to_string(),

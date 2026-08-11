@@ -7,7 +7,7 @@ fn test_format_line_basic() {
     let line = DisasmLine {
         addr: 0x0C000000,
         opcode: 0x0009,
-        instruction: crate::sh4::decode(0x0009), // NOP
+        instruction: crate::sh4::classify_game_word(0x0009), // NOP
         branch_target: None,
         literal_pool_addr: None,
         literal_pool_value: None,
@@ -48,7 +48,7 @@ fn test_format_line_branch_with_label() {
     let line = DisasmLine {
         addr: 0x0C000000,
         opcode: 0x0009,
-        instruction: crate::sh4::decode(0x0009),
+        instruction: crate::sh4::classify_game_word(0x0009),
         branch_target: Some(0x0C001000),
         literal_pool_addr: None,
         literal_pool_value: None,
@@ -66,7 +66,7 @@ fn test_format_line_literal_pool_constant() {
     let line = DisasmLine {
         addr: 0x0C000000,
         opcode: 0x0009,
-        instruction: crate::sh4::decode(0x0009),
+        instruction: crate::sh4::classify_game_word(0x0009),
         branch_target: None,
         literal_pool_addr: Some(0x0C000100),
         literal_pool_value: Some(42),
@@ -86,7 +86,7 @@ fn test_write_listing_with_function() {
     let line = DisasmLine {
         addr: 0x0C000000,
         opcode: 0x0009,
-        instruction: crate::sh4::decode(0x0009),
+        instruction: crate::sh4::classify_game_word(0x0009),
         branch_target: None,
         literal_pool_addr: None,
         literal_pool_value: None,

@@ -41,39 +41,40 @@ pub const PROLOGUE_JP: [u8; 42] = [
 pub const PROLOGUE_KO: [u8; 42] = [
     // 0x89B4: FFFF FFFF 센티넬 (자막 카운터 초기 상태 표시)
     0xFF, 0xFF, 0xFF, 0xFF,
-    // 0x89B8: push R14 / push R13 (함수 진입점 0x89B8로 이동)
-    0xE6, 0x2F, 0xD6, 0x2F,
-    // 0x89BC: push R12 / push R11
-    0xC6, 0x2F, 0xB6, 0x2F,
-    // 0x89C0: push R10 / push R9
+    // 0x89B8: NOP ×4 (패딩 — 함수 진입점은 0x89C0 유지, EN 방식)
+    0x09, 0x00, 0x09, 0x00, 0x09, 0x00, 0x09, 0x00,
+    // 0x89C0: push R14 (JP 원본 진입점과 동일!)
+    0xE6, 0x2F,
+    // 0x89C2: push R13 / push R12 / push R11
+    0xD6, 0x2F, 0xC6, 0x2F, 0xB6, 0x2F,
+    // 0x89C8: push R10 / push R9
     0xA6, 0x2F, 0x96, 0x2F,
-    // 0x89C4: MOV R4,R9 / push R8
+    // 0x89CC: MOV R4,R9 / push R8
     0x43, 0x69, 0x86, 0x2F,
-    // 0x89C8: STS.L PR,@-R15 / MOV #8,R10
-    0x22, 0x4F, 0x08, 0xEA,
-    // 0x89CC: MOV #0,R14 / BRA -69 (→ 0x8C0E8948 트램폴린)
-    0x00, 0xEE, 0xBB, 0xAF,
-    // 0x89D0: NOP (delay slot) — 트램폴린 복귀 → 0x89D2
+    // 0x89D0: STS.L PR,@-R15
+    0x22, 0x4F,
+    // 0x89D2: BRA -71 (→ 0x8C0E8948 트램폴린)
+    0xB9, 0xAF,
+    // 0x89D4: NOP (delay slot) — 트램폴린 복귀 → 0x89D6
     0x09, 0x00,
-    // 0x89D2: MOV.L @(12,PC),R5 → litpool 0x8A04 (=0x8C31FAE4)
-    0x0C, 0xD5,
-    // 0x89D4: MOV #120,R0
+    // 0x89D6: MOV #8,R10  (트램폴린 복귀 후 계속)
+    0x08, 0xEA,
+    // 0x89D8: MOV #0,R14
+    0x00, 0xEE,
+    // 0x89DA: MOV #120,R0
     0x78, 0xE0,
-    // 0x89D6: MOV.L @R5,R3 (프레임 카운터 역참조)
-    0x52, 0x63,
-    // 0x89D8: MOV.L @(12,PC),R13 → litpool 0x8A0C (=0x8C31FAE0)
-    0x0C, 0xDD,
-    // 0x89DA: NOP / NOP (패딩)
-    0x09, 0x00, 0x09, 0x00,
+    // 0x89DC: MOV.L @(11,PC),R13 → litpool 0x8A0C (=0x8C31FAE0)
+    0x0B, 0xDD,
 ];
 
 // ============================================================
-// 프롤로그 함수 포인터 패치 (진입점 0x89C0 → 0x89B8)
+// 프롤로그 함수 포인터 — 진입점 0x89C0 유지 (EN 방식)
 // ============================================================
 /// sub_8C0E8D68 리터럴풀 — 콜백 함수 포인터
+/// JP/EN 모두 0x89C0을 사용. KO도 동일하게 유지하여 호환성 확보.
 pub const PROLOGUE_FUNCPTR_FILE: usize = 0x0D_8DC0;
 pub const PROLOGUE_FUNCPTR_JP: [u8; 4] = [0xC0, 0x89, 0x0E, 0x8C]; // 0x8C0E89C0 LE
-pub const PROLOGUE_FUNCPTR_KO: [u8; 4] = [0xB8, 0x89, 0x0E, 0x8C]; // 0x8C0E89B8 LE
+pub const PROLOGUE_FUNCPTR_KO: [u8; 4] = [0xC0, 0x89, 0x0E, 0x8C]; // 0x8C0E89C0 LE (JP와 동일)
 
 // ============================================================
 // 프레임 카운터 중복 증가 제거
@@ -87,12 +88,23 @@ pub const COUNTER_INC_PATCH_2_JP: [u8; 2] = [0x32, 0x25]; // MOV.L R3,@R5
 pub const COUNTER_INC_PATCH_2_KO: [u8; 2] = [0x09, 0x00]; // NOP
 
 // ============================================================
-// 초기화 디투어 사이트
+// 초기화 디투어 사이트 (EN 방식 인라인 디투어)
 // ============================================================
+/// 디투어 진입: BRA + NOP (4B, 원본 MOV.L R2/R1 대체)
 pub const INIT_DETOUR_FILE: usize = 0x0D_8D6C;
+/// 인라인 코드 영역: NOP 패딩 활용 (18B = 7명령어 + 1 litpool)
+pub const INIT_INLINE_FILE: usize = 0x0D_8D8A;
+#[allow(dead_code)]
+pub const INIT_INLINE_SIZE: usize = 18;
 /// init 디투어에서 원본 litpool R2/R1 값을 읽는 위치
 pub const INIT_LITPOOL_R2_FILE: usize = 0x0D_8DBC;
 pub const INIT_LITPOOL_R1_FILE: usize = 0x0D_8DB8;
+
+/// init detour 진입: BRA +13 → 0x8D8A, NOP delay slot
+#[rustfmt::skip]
+pub const INIT_DETOUR_JP: [u8; 4] = [0x13, 0xD2, 0x12, 0xD1]; // MOV.L R2 / MOV.L R1
+#[rustfmt::skip]
+pub const INIT_DETOUR_KO: [u8; 4] = [0x0D, 0xA0, 0x09, 0x00]; // BRA +13 / NOP
 
 // ============================================================
 // 파일 로딩 테이블 외부 패치 사이트
@@ -197,11 +209,6 @@ pub const FSM_COORDS_DEFAULT: (u16, u16) = (321, 414);
 // ============================================================
 // KO Per-scene 타이밍 (불변 기준값 — strip 수에 따라 동적 확장)
 // ============================================================
-
-/// 대사창 박스 스폰 프레임
-pub const BOX_SPAWN_FRAME: u16 = 112;
-/// 대사창 박스 dismiss 프레임
-pub const BOX_DISMISS_FRAME: u16 = 6016;
 
 /// Per-scene 스폰 프레임 (10개 씬)
 pub const SCENE_SPAWN_FRAMES: [u16; 10] = [

@@ -192,10 +192,8 @@ pub fn build(config: &BuildConfig) -> Result<()> {
         cell_size: 32,
         alpha_threshold: font_json.story_glyphs.threshold,
     };
-    let (atlases, mapping) = font::generate_atlases(story_font, &chars, &font_config)
+    let (atlases, number_atlas, mapping) = font::generate_atlases(story_font, &chars, &font_config)
         .context("아틀라스 생성 실패")?;
-    let number_atlas = font::generate_number_atlas(story_font, &font_config)
-        .context("NUMBER 아틀라스 생성 실패")?;
     println!("  매핑: {}개 문자", mapping.char_to_index.len());
 
     // 4. GDI 로드 + 데이터 트랙 로드
@@ -227,13 +225,9 @@ pub fn build(config: &BuildConfig) -> Result<()> {
     let option_entry; // OPTION.CNX
     let fontnazo_file_entry; // FONTNAZO.CNX
     let fontdraw_file_entry; // FONTDRAW.CNX
-    let root_dir_lba;
-    let root_dir_size;
     {
         let main_disc = &data_tracks[main_idx].1;
         iso = Iso9660::parse(main_disc)?;
-        root_dir_lba = iso.pvd.root_directory_lba;
-        root_dir_size = iso.pvd.root_directory_size;
 
         first_read_entry = iso.find_file(main_disc, "1ST_READ.BIN")?
             .context("1ST_READ.BIN을 찾을 수 없습니다")?;
@@ -293,9 +287,13 @@ pub fn build(config: &BuildConfig) -> Result<()> {
         write_routing_table(tracked.as_mut_slice())?;
     }
 
-    // 5c. 1ST_READ.BIN 바이너리 패치 (KANJI height + 데이터 블록 포인터)
+    // 5c. 1ST_READ.BIN 바이너리 패치 (데이터 블록 포인터, 선택적 KANJI2 등록)
     if !config.skip("binary") {
-        tracked.register_region(patch::KANJI_HEIGHT_INST, 2, "patch_kanji_height");
+        if std::env::var_os("ENABLE_KANJI2_REGISTER").is_some() {
+            tracked.register_region(patch::KANJI2_HOOK_OFFSET, patch::KANJI2_HOOK_SIZE, "patch_kanji2_hook");
+            tracked.register_region(patch::KANJI2_HOOK_LITERAL_OFFSET, 4, "patch_kanji2_hook_literal");
+            tracked.register_region(patch::KANJI2_CAVE_OFFSET, patch::KANJI2_CAVE_SIZE, "patch_kanji2_cave");
+        }
         tracked.register_region(patch::DATA_BLOCK_PTR_LITERAL, 4, "patch_data_block_ptr");
         patch::apply_binary_patches(tracked.as_mut_slice())?;
     }
@@ -420,7 +418,6 @@ pub fn build(config: &BuildConfig) -> Result<()> {
             tracked.register_region(option::BOUNDARY_OFF, 28, "option_boundary");
             tracked.register_region(option::COMPOSITION_OFF, 37 * 8, "option_composition");
             tracked.register_region(0x120360, 38 * 4, "option_tile_ptr");
-            tracked.register_region(0x1B8630, 12 * 24, "option_seg_descs");
         }
         let skip_tile_ptr = config.skip("tile_ptr");
         option::apply_outer_segment_patch(tracked.as_mut_slice(), skip_tile_ptr)
@@ -741,24 +738,16 @@ pub fn build(config: &BuildConfig) -> Result<()> {
     // 패치 영역 충돌 검사
     tracked.check().map_err(|e| anyhow::anyhow!("바이너리 영역 충돌: {}", e))?;
 
-    // 1ST_READ.BIN 디스크에 1회 기록 (베이킹 UV 포함)
+    // 1ST_READ.BIN → replacements에 수집 (디스크 기록은 rebuild_iso에서 일괄)
     let patched_bin = tracked.into_inner();
-    #[allow(deprecated)]
-    data_tracks[first_read_track_idx].1
-        .write_file_at(first_read_entry.lba, &patched_bin)?;
+    let mut replacements = std::collections::HashMap::new();
+    replacements.insert("1ST_READ.BIN".to_string(), patched_bin);
 
     // Phase 6: 텍스처 교체 파이프라인
     // BuildPipeline 구조체로 공유 가변 상태 관리
-    let root_dir_data = data_tracks[main_idx].1
-        .extract_file(root_dir_lba, root_dir_size)?;
-    let next_free_lba = iso.find_free_region(
-        &data_tracks[main_idx].1, 0,
-    ).context("디스크 빈 영역 탐색 실패")?;
-
     let mut pipeline = BuildPipeline {
         data_tracks,
-        patched_root_dir: root_dir_data,
-        next_free_lba,
+        replacements,
     };
 
     let assets = TexturePipelineAssets {
@@ -787,18 +776,26 @@ pub fn build(config: &BuildConfig) -> Result<()> {
         &comparison_dir,
     )?;
 
-    // 루트 디렉토리 크기 안전 검사
-    anyhow::ensure!(
-        pipeline.patched_root_dir.len() <= root_dir_size as usize,
-        "루트 디렉토리가 PVD 크기({} bytes)를 초과함 ({} bytes)",
-        root_dir_size, pipeline.patched_root_dir.len()
-    );
+    // 7. ISO 전체 재빌드 (replacements → 연속 배치 + 디렉토리 재생성)
+    // ABLATION: ABLATION_TEXTURES 환경변수로 교체 대상 필터링 가능
+    //   예: ABLATION_TEXTURES="HIRA.CNX,KATA.CNX" cargo run -- build ...
+    if let Ok(filter) = std::env::var("ABLATION_TEXTURES") {
+        let allowed: Vec<&str> = filter.split(',').collect();
+        let before = pipeline.replacements.len();
+        pipeline.replacements.retain(|k, _| {
+            k == "1ST_READ.BIN" || allowed.iter().any(|a| k == *a)
+        });
+        println!("  ABLATION: {} → {} 파일 (허용: {:?})", before, pipeline.replacements.len(), allowed);
+    }
+    println!("\nISO 재빌드 ({} 파일 교체)...", pipeline.replacements.len());
+    crate::disc_util::rebuild_iso(
+        &mut pipeline.data_tracks,
+        &iso,
+        main_idx,
+        &pipeline.replacements,
+    )?;
 
-    // 루트 디렉토리 재기록
-    #[allow(deprecated)]
-    pipeline.data_tracks[main_idx].1.write_file_at(root_dir_lba, &pipeline.patched_root_dir)?;
-
-    // 7. EDC/ECC 재생성
+    // 7b. EDC/ECC 재생성
     regenerate_edc_ecc(&mut pipeline.data_tracks)?;
 
     // 8. 출력 저장
@@ -829,7 +826,13 @@ fn run_texture_pipeline(
     use crate::font_config::ResolvableFont;
 
     // 6. 폰트 텍스처 교체 (HIRA/KATA/KANJI/NUMBER)
-    replace_font_textures(pipeline, assets.atlases, assets.number_atlas, assets.font_entries, comparison_dir)?;
+    replace_font_textures(
+        pipeline,
+        assets.atlases,
+        assets.number_atlas,
+        assets.font_entries,
+        comparison_dir,
+    )?;
 
     // 6b. 오프닝 자막 텍스처 디스크 기록
     replace_opening_textures(pipeline, assets.subtitle_baked_files, assets.opening_entries)?;
@@ -909,7 +912,7 @@ pub fn dry_run(config: &BuildConfig) -> Result<()> {
     println!("고유 문자: {}자 / 가용 슬롯: {} (HIRA {} + KATA {} + KANJI {} + ext {})",
         total_chars, total_capacity,
         font::BANK_SIZES[0], font::BANK_SIZES[1], font::BANK_SIZES[2],
-        font::KANJI_EXT_SLOTS + font::HIRA_EXT_SLOTS);
+        font::HIRA_EXT_SLOTS + font::KATA_EXT_SLOTS + font::NUMBER_EXT_SLOTS);
 
     if overflow > 0 {
         println!("⚠️  슬롯 초과: {}자 (빈도 하위 문자가 잘림)", overflow);
@@ -970,16 +973,6 @@ pub fn dry_run(config: &BuildConfig) -> Result<()> {
         global_idx = bank_start + bank_size;
     }
 
-    // KANJI ext
-    let kanji_ext_start = global_idx;
-    let kanji_ext_end = (global_idx + font::KANJI_EXT_SLOTS).min(assigned);
-    let kanji_ext_used = kanji_ext_end - kanji_ext_start;
-    if kanji_ext_used > 0 {
-        println!("\n[KANJI ext] rows 8-15, {}슬롯 사용 / {}슬롯 가용 (인덱스 {}+)",
-            kanji_ext_used, font::KANJI_EXT_SLOTS, font::KANJI_EXT_BASE);
-    }
-    global_idx += font::KANJI_EXT_SLOTS;
-
     // HIRA ext
     let hira_ext_start = global_idx;
     let hira_ext_end = (global_idx + font::HIRA_EXT_SLOTS).min(assigned);
@@ -987,6 +980,26 @@ pub fn dry_run(config: &BuildConfig) -> Result<()> {
     if hira_ext_used > 0 {
         println!("\n[HIRA ext] rows 5-7, {}슬롯 사용 / {}슬롯 가용 (인덱스 {}+)",
             hira_ext_used, font::HIRA_EXT_SLOTS, font::HIRA_EXT_BASE);
+    }
+    global_idx += font::HIRA_EXT_SLOTS;
+
+    // KATA ext
+    let kata_ext_start = global_idx;
+    let kata_ext_end = (global_idx + font::KATA_EXT_SLOTS).min(assigned);
+    let kata_ext_used = kata_ext_end - kata_ext_start;
+    if kata_ext_used > 0 {
+        println!("\n[KATA ext] rows 5-7, {}슬롯 사용 / {}슬롯 가용 (인덱스 {}+)",
+            kata_ext_used, font::KATA_EXT_SLOTS, font::KATA_EXT_BASE);
+    }
+    global_idx += font::KATA_EXT_SLOTS;
+
+    // NUMBER ext
+    let number_ext_start = global_idx;
+    let number_ext_end = (global_idx + font::NUMBER_EXT_SLOTS).min(assigned);
+    let number_ext_used = number_ext_end - number_ext_start;
+    if number_ext_used > 0 {
+        println!("\n[NUMBER ext] selected slots, {}슬롯 사용 / {}슬롯 가용 (인덱스 {}+)",
+            number_ext_used, font::NUMBER_EXT_SLOTS, font::NUMBER_EXT_BASE);
     }
 
     // 잘린 문자 출력
@@ -1010,10 +1023,12 @@ pub fn dry_run(config: &BuildConfig) -> Result<()> {
                 ("KATA", font::BANK_OFFSETS[1] + (pos - font::BANK_SIZES[0]) as u16)
             } else if pos < original_cap {
                 ("KANJI", font::BANK_OFFSETS[2] + (pos - font::BANK_SIZES[0] - font::BANK_SIZES[1]) as u16)
-            } else if pos < original_cap + font::KANJI_EXT_SLOTS {
-                ("KANJI ext", font::KANJI_EXT_BASE + (pos - original_cap) as u16)
+            } else if pos < original_cap + font::HIRA_EXT_SLOTS {
+                ("HIRA ext", font::HIRA_EXT_BASE + (pos - original_cap) as u16)
+            } else if pos < original_cap + font::HIRA_EXT_SLOTS + font::KATA_EXT_SLOTS {
+                ("KATA ext", font::KATA_EXT_BASE + (pos - original_cap - font::HIRA_EXT_SLOTS) as u16)
             } else {
-                ("HIRA ext", font::HIRA_EXT_BASE + (pos - original_cap - font::KANJI_EXT_SLOTS) as u16)
+                ("NUMBER ext", font::NUMBER_EXT_BASE + (pos - original_cap - font::HIRA_EXT_SLOTS - font::KATA_EXT_SLOTS) as u16)
             };
             let f = freq.get(&sch).copied().unwrap_or(0);
             println!("  '{}': 전체#{}, {} 글리프 0x{:04X}, 빈도 {}",

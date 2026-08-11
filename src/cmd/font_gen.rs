@@ -25,7 +25,7 @@ pub fn cmd_font(
     let chars = font::collect_render_chars(Path::new(translations_dir))
         .context("한글 문자 수집 실패")?;
     println!("  렌더링 대상 문자: {}자", chars.len());
-    let total_slots: usize = font::BANK_SIZES.iter().sum();
+    let total_slots: usize = font::TOTAL_KO_CAPACITY;
     if chars.len() > total_slots {
         println!("  경고: {}슬롯 초과 ({}자) — {}자 넘침",
             total_slots, chars.len(), chars.len() - total_slots);
@@ -41,14 +41,14 @@ pub fn cmd_font(
     // 3. 아틀라스 생성
     println!("\n아틀라스 생성 (size={}px, outline={}px, threshold={})...",
         font_size, outline_px, threshold);
-    let (atlases, mapping) = font::generate_atlases(&font, &chars, &config)
+    let (atlases, number_atlas, mapping) = font::generate_atlases(&font, &chars, &config)
         .context("아틀라스 생성 실패")?;
 
     println!("  매핑: {}개 문자 → 글리프 인덱스", mapping.char_to_index.len());
 
     // 4. 출력
     std::fs::create_dir_all(output_dir)?;
-    for atlas in &atlases {
+    for atlas in atlases.iter().chain(std::iter::once(&number_atlas)) {
         // PNG (검증용)
         let png_path = Path::new(output_dir).join(format!("{}.png", atlas.name));
         font::save_png(atlas, &png_path)
@@ -57,7 +57,12 @@ pub fn cmd_font(
 
         // PVR (실제 패치용)
         let pvr_path = Path::new(output_dir).join(format!("{}.pvr", atlas.name));
-        font::save_pvr(atlas, &pvr_path)
+        let pvr_bytes = if atlas.width == atlas.height {
+            font::atlas_to_pvr_twiddled_bytes(atlas)
+        } else {
+            font::atlas_to_pvr_bytes(atlas)
+        };
+        std::fs::write(&pvr_path, pvr_bytes)
             .with_context(|| format!("{} PVR 저장 실패", atlas.name))?;
         println!("  PVR → {}", pvr_path.display());
 

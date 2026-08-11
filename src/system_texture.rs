@@ -43,6 +43,12 @@ struct TextRegion {
     cell_width: i32,
     /// 클리어 색상 (None이면 투명, Some이면 지정 색상으로 채움)
     clear_color: Option<(u8, u8, u8, u8)>,
+    /// 드롭 섀도우 색상 (None이면 섀도우 없음)
+    shadow: Option<(u8, u8, u8)>,
+    /// 드롭 섀도우 오프셋 (dx, dy). 양수 = 우하단
+    shadow_offset: (i32, i32),
+    /// 고정 줄 높이 (0이면 폰트 메트릭 기반, >0이면 고정값 사용)
+    line_height_override: i32,
 }
 
 impl Default for TextRegion {
@@ -58,6 +64,9 @@ impl Default for TextRegion {
             letter_spacing: 0,
             cell_width: 0,
             clear_color: Some((0, 0, 0, 0)),
+            shadow: None,
+            shadow_offset: (2, 2),
+            line_height_override: 0,
         }
     }
 }
@@ -213,7 +222,11 @@ fn apply_text_regions(
         let descent = font.horizontal_line_metrics(region.font_size)
             .map(|m| m.descent.abs() as i32)
             .unwrap_or(region.font_size as i32 / 4);
-        let line_height = ascent + descent + 2; // ascent + descent + 2px 여유
+        let line_height = if region.line_height_override > 0 {
+            region.line_height_override
+        } else {
+            ascent + descent + 2 // ascent + descent + 2px 여유
+        };
 
         let mut cursor_x = region.pos.0;
         let mut line_y = 0i32;
@@ -238,12 +251,31 @@ fn apply_text_regions(
             let gy = region.pos.1 + line_y + (ascent - metrics.height as i32 - metrics.ymin);
             {
                 let mut canvas = pvr::RgbaCanvas::new(rgba, img_w, img_h);
-                pvr::render_outlined_glyph(
-                    &mut canvas,
-                    gx, gy,
-                    &bitmap, metrics.width as i32, metrics.height as i32,
-                    region.fill, region.outline, region.outline_px, alpha_threshold,
-                );
+                if region.shadow.is_some() {
+                    let style = pvr::GlyphStyle3D {
+                        fill: region.fill,
+                        outline: region.outline,
+                        outline_r: region.outline_px,
+                        shadow: region.shadow,
+                        shadow_offset: region.shadow_offset,
+                        shadow_outline_r: region.outline_px,
+                        highlight: None,
+                        alpha_thresh: alpha_threshold,
+                    };
+                    pvr::render_glyph_3d(
+                        &mut canvas,
+                        gx, gy,
+                        &bitmap, metrics.width as i32, metrics.height as i32,
+                        &style,
+                    );
+                } else {
+                    pvr::render_outlined_glyph(
+                        &mut canvas,
+                        gx, gy,
+                        &bitmap, metrics.width as i32, metrics.height as i32,
+                        region.fill, region.outline, region.outline_px, alpha_threshold,
+                    );
+                }
             }
             if region.cell_width > 0 {
                 cursor_x += region.cell_width;
@@ -424,7 +456,7 @@ pub fn bake_sys02(jp_cnx: &[u8], font: &fontdue::Font, json: &serde_json::Value,
         // 연쇄보정/뿌요색수 헤더 — x=192 y=72, 24×24 한자, 간격 없음
         // clear는 JP 원본 텍스트 전체 커버 (y=68~)
         TextRegion { clear: (192, 80, 200, 24), pos: (192, 80), text: tr(json, s, "連鎖補正") + &tr(json, s, "ぷよ色数"),
-            font_size: font_json.sys02.sub_label_size, fill: (200, 160, 120), outline: (80, 40, 0), cell_width: 24, ..Default::default() },
+            font_size: font_json.sys02.sub_label_size, fill: (240, 240, 240), outline: (32, 32, 32), outline_px: 1, cell_width: 24, ..Default::default() },
         // Row 2: 핵맛 라벨 — 96×32 셀, 간격 없음
         TextRegion { clear: (0, 128, 96, 32), pos: (0, 128), text: tr(json, s, "超激甘"),
             font_size: font_json.sys02.large_size, fill: (255, 200, 220), outline: (128, 0, 64), outline_px: ol, ..Default::default() },
@@ -432,9 +464,11 @@ pub fn bake_sys02(jp_cnx: &[u8], font: &fontdue::Font, json: &serde_json::Value,
             font_size: font_json.sys02.large_size, fill: (255, 160, 160), outline: (128, 0, 0), outline_px: ol, ..Default::default() },
         // 대사창 속 라벨 — 핵맛 바로 아래, 16px 좌측 + 8px 상단 마진, 24×24 한자 4글자씩
         TextRegion { clear: (16, 166, 96, 24), pos: (16, 166), text: tr(json, s, "連鎖補正"),
-            font_size: font_json.sys02.sub_label_size, fill: (200, 160, 120), outline: (80, 40, 0), cell_width: 24, ..Default::default() },
+            font_size: font_json.sys02.sub_label_size, fill: (16, 16, 16), outline: (16, 16, 16), outline_px: 0, cell_width: 24,
+            clear_color: Some((0, 0, 0, 1)), ..Default::default() },
         TextRegion { clear: (16, 190, 96, 24), pos: (16, 190), text: tr(json, s, "ぷよ色数"),
-            font_size: font_json.sys02.sub_label_size, fill: (200, 160, 120), outline: (80, 40, 0), cell_width: 24, ..Default::default() },
+            font_size: font_json.sys02.sub_label_size, fill: (16, 16, 16), outline: (16, 16, 16), outline_px: 0, cell_width: 24,
+            clear_color: Some((0, 0, 0, 1)), ..Default::default() },
     ];
     bake_core(jp_cnx, font, regions, PvrFormat::Rect, "SYS02")
 }
@@ -604,39 +638,12 @@ pub fn bake_sp_win_4444(jp_cnx: &[u8], font: &fontdue::Font, json: &serde_json::
     let font_size = font_json.sp_win.size;
     let letter_spacing = 3i32;
     let outline_px = 2i32;
-    let margin = 1i32;
-    let pos = (38i32, 78i32);
-
-    // fontdue 메트릭스로 정확한 텍스트 바운딩 박스 계산
-    let mut cursor_x = pos.0;
-    let mut min_x = i32::MAX;
-    let mut min_y = i32::MAX;
-    let mut max_x = i32::MIN;
-    let mut max_y = i32::MIN;
-    for ch in ko_text.chars() {
-        let (metrics, _) = font.rasterize(ch, font_size);
-        if metrics.width == 0 || metrics.height == 0 {
-            cursor_x += (font_size * 0.3) as i32;
-            continue;
-        }
-        let gx = cursor_x + metrics.xmin;
-        let gy = pos.1 + (font_size as i32 - metrics.height as i32 - metrics.ymin);
-        min_x = min_x.min(gx);
-        min_y = min_y.min(gy);
-        max_x = max_x.max(gx + metrics.width as i32);
-        max_y = max_y.max(gy + metrics.height as i32);
-        cursor_x += metrics.advance_width as i32 + letter_spacing;
-    }
-
-    // outline + margin 반영한 정밀 클리어 영역
-    let pad = outline_px + margin;
-    let cx = (min_x - pad).max(0) as u32;
-    let cy = (min_y - pad).max(0) as u32;
-    let cw = ((max_x + pad).min(w as i32) - cx as i32) as u32;
-    let ch_val = ((max_y + pad).min(h as i32) - cy as i32) as u32;
+    let pos = (40i32, 78i32);
 
     let mut ko_rgba = jp_rgba.clone();
-    clear_region(&mut ko_rgba, w, cx, cy, cw, ch_val);
+    // 원본 JP 라벨 전체를 고정 영역으로 클리어한다. KO 텍스트 bbox 기준으로 지우면
+    // KO가 짧을 때 오른쪽의 "へ→" 같은 JP 잔상이 남는다. 좌측 A 버튼과 상단 박스 테두리는 보존.
+    clear_region(&mut ko_rgba, w, 32, 80, 224, 36);
 
     // 텍스트 렌더링
     let mut cursor_x = pos.0;
@@ -930,6 +937,10 @@ fn bake_rule(
             clear: d.clear, pos: d.pos,
             text: tr(json, rule_key, d.text_key),
             font_size, fill, outline: outline_color, outline_px: ol,
+            letter_spacing: 2,
+            shadow: Some((0, 0, 0)),
+            shadow_offset: (2, 2),
+            line_height_override: 32,
             ..Default::default()
         }
     }).collect();
@@ -938,49 +949,51 @@ fn bake_rule(
 
 pub fn bake_rule1(jp_cnx: &[u8], font: &fontdue::Font, json: &serde_json::Value, font_json: &crate::font_config::FontConfigJson) -> Result<BakeResult> {
     bake_rule(jp_cnx, font, json, font_json, "RULE1", &[
-        RuleRegionDef { clear: (0, 0, 100, 50), pos: (2, 2), text_key: "title", is_title: true, font_size_override: None },
-        RuleRegionDef { clear: (114, 10, 90, 40), pos: (116, 12), text_key: "title", is_title: true, font_size_override: Some(font_json.rule.sub_title_size) },
-        RuleRegionDef { clear: (4, 66, 474, 92), pos: (6, 68), text_key: "body", is_title: false, font_size_override: None },
+        RuleRegionDef { clear: (0, 0, 104, 52), pos: (2, 2), text_key: "title", is_title: true, font_size_override: None },
+        // subtitle (상쇄 별 이미지 위) — JP 원본 유지, KO 교체 안 함
+        RuleRegionDef { clear: (0, 64, 484, 100), pos: (4, 66), text_key: "body", is_title: false, font_size_override: None },
     ], PvrFormat::SqTwiddled)
 }
 
 pub fn bake_rule2(jp_cnx: &[u8], font: &fontdue::Font, json: &serde_json::Value, font_json: &crate::font_config::FontConfigJson) -> Result<BakeResult> {
     bake_rule(jp_cnx, font, json, font_json, "RULE2", &[
-        RuleRegionDef { clear: (0, 0, 235, 52), pos: (2, 2), text_key: "title", is_title: true, font_size_override: None },
-        RuleRegionDef { clear: (3, 67, 460, 58), pos: (5, 69), text_key: "body1", is_title: false, font_size_override: None },
-        RuleRegionDef { clear: (3, 370, 473, 92), pos: (5, 372), text_key: "body2", is_title: false, font_size_override: None },
+        RuleRegionDef { clear: (0, 0, 240, 56), pos: (2, 2), text_key: "title", is_title: true, font_size_override: None },
+        RuleRegionDef { clear: (0, 60, 464, 68), pos: (4, 64), text_key: "body1", is_title: false, font_size_override: None },
+        RuleRegionDef { clear: (0, 368, 480, 104), pos: (4, 372), text_key: "body2", is_title: false, font_size_override: None },
     ], PvrFormat::SqTwiddled)
 }
 
 pub fn bake_rule3(jp_cnx: &[u8], font: &fontdue::Font, json: &serde_json::Value, font_json: &crate::font_config::FontConfigJson) -> Result<BakeResult> {
     bake_rule(jp_cnx, font, json, font_json, "RULE3", &[
-        RuleRegionDef { clear: (0, 0, 280, 52), pos: (2, 2), text_key: "title", is_title: true, font_size_override: None },
-        RuleRegionDef { clear: (4, 68, 412, 124), pos: (6, 70), text_key: "body1", is_title: false, font_size_override: None },
-        RuleRegionDef { clear: (4, 211, 294, 58), pos: (6, 213), text_key: "body2", is_title: false, font_size_override: None },
+        RuleRegionDef { clear: (0, 0, 284, 52), pos: (2, 2), text_key: "title", is_title: true, font_size_override: None },
+        RuleRegionDef { clear: (0, 68, 420, 132), pos: (4, 70), text_key: "body1", is_title: false, font_size_override: None },
+        RuleRegionDef { clear: (0, 208, 300, 68), pos: (4, 212), text_key: "body2", is_title: false, font_size_override: None },
     ], PvrFormat::SqTwiddled)
 }
 
 pub fn bake_rule4(jp_cnx: &[u8], font: &fontdue::Font, json: &serde_json::Value, font_json: &crate::font_config::FontConfigJson) -> Result<BakeResult> {
     bake_rule(jp_cnx, font, json, font_json, "RULE4", &[
-        RuleRegionDef { clear: (0, 0, 237, 50), pos: (1, 3), text_key: "title", is_title: true, font_size_override: None },
-        RuleRegionDef { clear: (4, 66, 520, 156), pos: (6, 68), text_key: "body", is_title: false, font_size_override: None },
+        RuleRegionDef { clear: (0, 0, 244, 52), pos: (2, 2), text_key: "title", is_title: true, font_size_override: None },
+        RuleRegionDef { clear: (0, 64, 528, 68), pos: (4, 68), text_key: "body", is_title: false, font_size_override: None },
+        RuleRegionDef { clear: (0, 128, 416, 100), pos: (4, 132), text_key: "body2", is_title: false, font_size_override: None },
     ], PvrFormat::Rect)
 }
 
 pub fn bake_rule5(jp_cnx: &[u8], font: &fontdue::Font, json: &serde_json::Value, font_json: &crate::font_config::FontConfigJson) -> Result<BakeResult> {
     bake_rule(jp_cnx, font, json, font_json, "RULE5", &[
-        RuleRegionDef { clear: (0, 0, 192, 50), pos: (3, 3), text_key: "title", is_title: true, font_size_override: None },
-        RuleRegionDef { clear: (6, 66, 341, 94), pos: (8, 68), text_key: "body1", is_title: false, font_size_override: None },
-        RuleRegionDef { clear: (5, 302, 369, 58), pos: (7, 304), text_key: "body2", is_title: false, font_size_override: None },
+        RuleRegionDef { clear: (0, 0, 196, 52), pos: (4, 4), text_key: "title", is_title: true, font_size_override: None },
+        RuleRegionDef { clear: (4, 64, 348, 96), pos: (8, 68), text_key: "body1", is_title: false, font_size_override: None },
+        RuleRegionDef { clear: (0, 300, 372, 64), pos: (4, 304), text_key: "body2", is_title: false, font_size_override: None },
     ], PvrFormat::SqTwiddled)
 }
 
 pub fn bake_rule6(jp_cnx: &[u8], font: &fontdue::Font, json: &serde_json::Value, font_json: &crate::font_config::FontConfigJson) -> Result<BakeResult> {
     bake_rule(jp_cnx, font, json, font_json, "RULE6", &[
         // 좌측 본문 (큰 블록)
-        RuleRegionDef { clear: (0, 3, 312, 250), pos: (2, 5), text_key: "body", is_title: false, font_size_override: None },
-        // 우측 타이틀 "특기"
-        RuleRegionDef { clear: (926, 2, 68, 60), pos: (928, 4), text_key: "title", is_title: true, font_size_override: None },
+        RuleRegionDef { clear: (0, 0, 324, 256), pos: (2, 4), text_key: "body", is_title: false, font_size_override: None },
+        // 우측 하단 "특기" (라벨: 769,191)
+        RuleRegionDef { clear: (768, 188, 104, 56), pos: (772, 192), text_key: "title", is_title: true, font_size_override: None },
+        // 우측 상단 "특기!" (폭발 이미지) — JP 원본 유지, 클리어/렌더 안 함
     ], PvrFormat::Rect)
 }
 

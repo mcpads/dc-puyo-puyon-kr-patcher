@@ -5,7 +5,7 @@
 
 use super::address::{AddressSpace, VAddr};
 use super::analysis::{AddrType, AnalysisDb};
-use crate::sh4::InstructionKind;
+use crate::sh4::Instruction;
 
 /// 상수가 나타나는 소스 유형.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +55,7 @@ pub fn find_constant_refs(
 
     if let Some(target_imm) = imm_match {
         for (&addr, line) in &db.instructions {
-            if let InstructionKind::MovImm { imm, .. } = &line.instruction.kind
+            if let Some(Instruction::MovImm { imm, .. }) = line.typed_instruction()
                 && *imm == target_imm {
                     results.push(ConstRef {
                         addr,

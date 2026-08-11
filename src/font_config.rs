@@ -41,6 +41,9 @@ fn default_outline_1() -> i32 {
 fn default_outline_2() -> u32 {
     2
 }
+fn default_outline_0() -> u32 {
+    0
+}
 fn default_outline_3() -> u32 {
     3
 }
@@ -236,7 +239,7 @@ pub struct SubtitleConfig {
     pub font: Option<String>,
     #[serde(default = "default_size_20")]
     pub size: f32,
-    #[serde(default = "default_outline_3")]
+    #[serde(default = "default_outline_0")]
     pub outline: u32,
     #[serde(default = "default_spacing")]
     pub spacing: f32,
@@ -247,7 +250,7 @@ impl Default for SubtitleConfig {
         Self {
             font: None,
             size: default_size_20(),
-            outline: default_outline_3(),
+            outline: default_outline_0(),
             spacing: default_spacing(),
         }
     }
@@ -472,7 +475,7 @@ mod tests {
         assert_eq!(cfg.story_glyphs.outline, 2);
         assert_eq!(cfg.story_glyphs.threshold, 32);
         assert_eq!(cfg.subtitle.size, 20.0);
-        assert_eq!(cfg.subtitle.outline, 3);
+        assert_eq!(cfg.subtitle.outline, 0);
         assert_eq!(cfg.subtitle.spacing, 0.0);
         assert_eq!(cfg.option_title.size, 36.0);
         assert_eq!(cfg.mode_texture.size, 22.0);
@@ -512,7 +515,7 @@ mod tests {
         let json = r#"{
             "default": { "font": "assets/fonts/NEXONLv2Gothic.ttf" },
             "story_glyphs": { "font": null, "size": 24, "outline": 2, "threshold": 32 },
-            "subtitle": { "font": null, "size": 20, "outline": 3, "spacing": 0 },
+            "subtitle": { "font": null, "size": 20, "outline": 0, "spacing": 0 },
             "option_title": { "font": null, "size": 36 },
             "mode_texture": { "font": null, "size": 22 },
             "sys01": { "font": null, "title_size": 44, "label_size": 18, "small_size": 14, "large_size": 20, "sub_label_size": 16, "outline": 1 },

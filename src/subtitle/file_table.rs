@@ -35,6 +35,9 @@ pub fn emit_file_table(
     for (i, &(en_flags, regions)) in ENTRY_UV_DATA.iter().enumerate() {
         let entry_idx = i + 1;
         let sym = format!("entry_{}_tex_desc", entry_idx);
+        // 원본 초기화 루틴은 이 포인터를 MOV.L로 읽는다. SH-4 실기에서는
+        // 4바이트 미정렬 longword 접근이 Address Error Read가 된다.
+        cave.align4();
         cave.begin_block(&sym);
 
         let baked = find_baked(entry_idx, uv_rects);
@@ -70,6 +73,9 @@ pub fn emit_file_table(
     for (i, status_bytes) in EN_ENTRY_STATUS.iter().enumerate() {
         let entry_idx = i + 1;
         let sym = format!("entry_{}_status", entry_idx);
+        // 현재 레코드 크기는 4의 배수지만, 각 포인터 대상의 정렬 계약을
+        // 레이아웃 변경과 무관하게 여기서 직접 보장한다.
+        cave.align4();
         cave.begin_block(&sym);
 
         let baked = find_baked(entry_idx, uv_rects);

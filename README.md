@@ -1,4 +1,4 @@
-# dc-puyopuyon-kr-patcher
+# 뿌요뿌욘 (드림캐스트) 한글 패처
 
 드림캐스트 **뿌요뿌욘** (ぷよぷよ~ん / Puyo Puyo 4, 1999, Sega) 한글 패치 코드베이스.
 
@@ -35,8 +35,6 @@ cargo run --bin dc-puyopuyon -- patch <원본_추출> <패치_추출>
 cargo run --bin dc-puyopuyon -- disasm <gdi_path>
 ```
 
-에셋(폰트, 번역 JSON, 텍스처)과 ROM 파일은 포함되지 않습니다.
-
 ## 아키텍처
 
 ### 빌드 파이프라인
@@ -44,7 +42,7 @@ cargo run --bin dc-puyopuyon -- disasm <gdi_path>
 2. 한글 폰트 아틀라스 생성 (TTF -> PVR)
 3. GDI 파싱 + ISO9660 파일 목록 수집
 4. 스토리 텍스트 relocation (3단계 포인터 전체 재배치)
-5. 라우팅 테이블 확장 (332 -> 508 슬롯)
+5. 라우팅 테이블 확장 (332 -> 448 슬롯)
 6. 바이너리 패치 (KANJI height + 데이터 블록 포인터)
 7. 오프닝 자막 베이킹
 8. 오프닝 자막 시스템 빌드 (CaveBuilder + SH-4 코드 생성)
@@ -60,7 +58,7 @@ cargo run --bin dc-puyopuyon -- disasm <gdi_path>
 - `story.rs` — 스토리 relocation (서브테이블 보존 + 4-phase gap packing)
 - `texture_pipeline.rs` — Phase 6 텍스처 교체/베이킹
 - `pvr.rs` — PVR 텍스처 파서 + RgbaCanvas
-- `sh4/` — SH-4 CPU 디코더/인코더/미니 어셈블러
+- `sh4/` — `retro-typed-isa`와 드림캐스트 실행 환경을 연결하는 SH-4 프로필 및 checked assembler
 - `subtitle/` — 오프닝 자막 엔티티 시스템 (CaveBuilder + SH-4 코드 생성)
 - `disc/` — GDI/ISO9660/EDC·ECC 디스크 이미지 처리
 - `disasm/` — SH-4 디스어셈블리 엔진
@@ -75,4 +73,4 @@ cargo run --bin dc-puyopuyon -- disasm <gdi_path>
 
 ## 라이선스
 
-본 코드는 개인적, 비상업적 용도로 제공됩니다. 원작 게임의 저작권은 해당 권리자에게 있습니다.
+이 저장소의 소스 코드는 [MIT License](LICENSE)로 제공합니다.

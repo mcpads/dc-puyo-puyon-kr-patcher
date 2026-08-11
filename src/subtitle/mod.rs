@@ -22,7 +22,7 @@ pub mod code_gen;
 pub mod constants;
 pub mod file_table;
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 
 use cave_builder::{CaveBuilder, CaveOutput, ExternalPatch};
 use constants::*;
@@ -49,14 +49,7 @@ fn expand_scene_data(
 
     let mut idx = 0usize; // 현재 spawn 인덱스
 
-    // [0] OPSUBS 대사창 박스
-    scene_map[idx] = 0x0B;
-    scene_count[idx] = 0x00; // region[0] = 박스 배경
-    spawn_timing[idx * 2..idx * 2 + 2].copy_from_slice(&BOX_SPAWN_FRAME.to_le_bytes());
-    dismiss_timing[idx * 2..idx * 2 + 2].copy_from_slice(&BOX_DISMISS_FRAME.to_le_bytes());
-    idx += 1;
-
-    // [1..] 각 씬별 strip 확장
+    // 각 씬별 자막 strip 확장. region[0] 배경은 표시하지 않는다.
     for scene_idx in 0..10 {
         let scene_name = SCENE_ORDER[scene_idx];
         let strip_count = uv_rects
@@ -108,6 +101,30 @@ fn expand_scene_data(
     }
 }
 
+/// 자막 FSM이 실제로 로드되는 OPENING 텍스처의 자막 region만 참조하는지 검증.
+fn validate_scene_data(scene_data: &SceneData) -> Result<()> {
+    let active_count = scene_data.max_subtitles as usize;
+    ensure!(
+        active_count <= MAX_TABLE_ENTRIES,
+        "자막 스폰 수({active_count})가 테이블 한도({MAX_TABLE_ENTRIES})를 초과"
+    );
+
+    for index in 0..active_count {
+        let texture_id = scene_data.scene_map[index] as usize;
+        let region = scene_data.scene_count[index];
+        ensure!(
+            (1..FILE_TABLE_JP_COUNT).contains(&texture_id),
+            "자막[{index}] texture entry[{texture_id}]가 로딩 테이블 범위를 벗어남"
+        );
+        ensure!(
+            region > 0,
+            "자막[{index}]가 배경 region[0]을 참조함"
+        );
+    }
+
+    Ok(())
+}
+
 /// 오프닝 자막 시스템 전체를 빌드하여 CaveOutput으로 반환.
 ///
 /// `jp_bin`: JP 원본 1ST_READ.BIN (읽기 전용 — 파일 테이블 복사 + init litpool 읽기)
@@ -122,6 +139,7 @@ pub fn build_subtitle_system(
     // 0. 동적 scene 데이터 생성 (strip 수 기반)
     // ================================================================
     let scene_data = expand_scene_data(uv_rects);
+    validate_scene_data(&scene_data)?;
 
     // ================================================================
     // 1. FSM 콜백 코드 (SH-4 어셈블러로 생성)
@@ -249,7 +267,20 @@ pub fn build_subtitle_system(
         data: trampoline,
     });
 
-    // init detour 미적용 — 리터럴풀 침범으로 씬 전환 파괴 확정. 2회차 오프닝 스킵 가정.
+    // 6d. init detour (EN 방식 인라인 — 리터럴풀 미침범)
+    // NOP 패딩(0x8D8A)에 카운터 리셋 코드를 인라인 배치.
+    // 2회차 오프닝 진입 시 subtitle_counter를 0으로 리셋하여 자막 재표시.
+    let subtitle_ctr_dc = cave.symbol_dc("subtitle_counter").unwrap();
+    cave.add_external_patch(ExternalPatch {
+        file_offset: INIT_DETOUR_FILE,
+        expected: Some(INIT_DETOUR_JP.to_vec()),
+        data: INIT_DETOUR_KO.to_vec(),
+    });
+    cave.add_external_patch(ExternalPatch {
+        file_offset: INIT_INLINE_FILE,
+        expected: None, // NOP 패딩 (0x00/0x09 혼재)
+        data: code_gen::build_inline_init(subtitle_ctr_dc).to_vec(),
+    });
 
     // 6e. 파일 테이블 pointer 리다이렉트
     let file_table_dc = cave.symbol_dc("file_table").unwrap();

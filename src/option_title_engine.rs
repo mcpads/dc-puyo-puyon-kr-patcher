@@ -17,8 +17,8 @@ use crate::option_title::{
     META_OFFSET, META_CHARCOUNT, META_YPOS,
     PTR_TABLE_OFFSET, PERCHAR_X_OFFSET, PERCHAR_Y_OFFSET, PERCHAR_W_OFFSET,
 };
-use crate::sh4::asm::Assembler;
-use crate::sh4::instruction::{FReg, InstructionKind, Reg};
+use crate::sh4::ProgramAssembler;
+use crate::sh4::{FloatRegister, Instruction, Register};
 
 // ── 불변 인프라 주소 ──
 
@@ -54,26 +54,26 @@ const JP_CHUNK0_HEADER: [u8; 16] = [
 ///
 /// 반환: 코드+리터럴풀 바이트 (최대 364B, 부족분은 NOP 패딩).
 fn build_title_engine_code(ko_cave_ram: u32) -> Vec<u8> {
-    use InstructionKind::*;
+    use Instruction::*;
 
-    let r0 = Reg(0);
-    let r1 = Reg(1);
-    let r2 = Reg(2);
-    let r3 = Reg(3);
-    let r4 = Reg(4);
-    let r5 = Reg(5);
-    let r6 = Reg(6);
-    let r7 = Reg(7);
-    let r11 = Reg(11);
-    let r12 = Reg(12);
-    let r13 = Reg(13);
-    let r14 = Reg(14);
-    let r15 = Reg(15);
-    let fr4 = FReg(4);
-    let fr5 = FReg(5);
-    let fr15 = FReg(15);
+    let r0 = Register::R0;
+    let r1 = Register::R1;
+    let r2 = Register::R2;
+    let r3 = Register::R3;
+    let r4 = Register::R4;
+    let r5 = Register::R5;
+    let r6 = Register::R6;
+    let r7 = Register::R7;
+    let r11 = Register::R11;
+    let r12 = Register::R12;
+    let r13 = Register::R13;
+    let r14 = Register::R14;
+    let r15 = Register::R15;
+    let fr4 = FloatRegister::new(4).expect("valid SH-4 float register");
+    let fr5 = FloatRegister::new(5).expect("valid SH-4 float register");
+    let fr15 = FloatRegister::new(15).expect("valid SH-4 float register");
 
-    let mut a = Assembler::new(ENGINE_BASE);
+    let mut a = ProgramAssembler::new(ENGINE_BASE);
 
     // ═══ ENTRY (0x01CC) ═══
     // Input: R0 = title_id * 100
@@ -93,7 +93,7 @@ fn build_title_engine_code(ko_cave_ram: u32) -> Vec<u8> {
 
     // ── no match: clear global sprite ──
     a.nop();
-    a.mov_l_pool(GLOBAL_SPRITE_PTR, r0);     // pool[6]
+    a.load_long_literal(GLOBAL_SPRITE_PTR, r0);     // pool[6]
     a.emit(MovImm { imm: 0, rn: r1 });
     a.emit(MovLStore { rm: r1, rn: r0 });    // [global_sprite_ptr] = NULL
     a.bra("end");
@@ -114,20 +114,20 @@ fn build_title_engine_code(ko_cave_ram: u32) -> Vec<u8> {
     // (ASM 생성에서는 NOP 패딩 불필요)
 
     // ═══ LOAD TITLE METADATA ═══
-    a.mov_l_pool(ko_cave_ram + META_YPOS as u32, r0); // pool[3] YPOS
+    a.load_long_literal(ko_cave_ram + META_YPOS as u32, r0); // pool[3] YPOS
     a.emit(MovReg { rm: r11, rn: r1 });
     a.emit(Shll { rn: r1 });                // R1 = slot * 2 (u16)
     a.emit(Add { rm: r1, rn: r0 });         // &YPOS[slot]
     a.emit(MovWLoad { rm: r0, rn: r0 });    // R0 = YPOS[slot]
     a.emit(LdsFpul { rm: r0 });
-    a.emit(Fsts { frn: fr4 });              // FRn = bitcast(FPUL) — FSTS는 비트 복사, int→float 변환 아님
-    a.emit(FMovSStore { frm: fr4, rn: r15 }); // [SP+0] = FR4
+    a.emit(Float { frn: fr4 });              // FLOAT FPUL,FR4
+    a.emit(FmovStore { frm: fr4, rn: r15 }); // [SP+0] = FR4
     a.nop();
 
     a.emit(MovImm { imm: -1, rn: r0 });
     a.emit(MovLDispStore { disp: 1, rm: r0, rn: r15 }); // [SP+4] = -1 (char_index)
 
-    a.mov_l_pool(ko_cave_ram + META_CHARCOUNT as u32, r0); // pool[2] CHARCOUNT
+    a.load_long_literal(ko_cave_ram + META_CHARCOUNT as u32, r0); // pool[2] CHARCOUNT
     a.emit(Add { rm: r11, rn: r0 });
     a.emit(MovBLoad { rm: r0, rn: r0 });    // R0 = CHARCOUNT[slot]
     a.nop();
@@ -137,13 +137,13 @@ fn build_title_engine_code(ko_cave_ram: u32) -> Vec<u8> {
 
     // ═══ SUBROUTINE: load_x_advance (0x0234) ═══
     a.label("load_x_advance");
-    a.mov_l_pool(ko_cave_ram + META_OFFSET as u32, r0); // pool[4] X_ADVANCE
+    a.load_long_literal(ko_cave_ram + META_OFFSET as u32, r0); // pool[4] X_ADVANCE
     a.emit(Add { rm: r11, rn: r0 });
     a.emit(MovBLoad { rm: r0, rn: r0 });
     a.emit(LdsFpul { rm: r0 });
-    a.emit(Fsts { frn: fr5 });              // FRn = bitcast(FPUL) — FSTS는 비트 복사, int→float 변환 아님
+    a.emit(Float { frn: fr5 });              // FLOAT FPUL,FR5
     a.emit(Fadd { frm: fr5, frn: fr4 });    // FR4 += FR5
-    a.emit(FMovSStore { frm: fr4, rn: r15 }); // [SP+0] = FR4
+    a.emit(FmovStore { frm: fr4, rn: r15 }); // [SP+0] = FR4
     a.emit(Rts);
     a.nop();
     a.nop();
@@ -152,7 +152,7 @@ fn build_title_engine_code(ko_cave_ram: u32) -> Vec<u8> {
     a.label("char_start");
     a.emit(MovImm { imm: 52, rn: r0 });
     a.emit(LdsFpul { rm: r0 });
-    a.emit(Fsts { frn: fr5 });              // FRn = bitcast(FPUL) — FSTS는 비트 복사 (52 → FR5)
+    a.emit(Float { frn: fr5 });              // FLOAT FPUL,FR5 (52.0)
 
     a.emit(MovLDispLoad { disp: 1, rm: r15, rn: r1 }); // R1 = char_index
     a.emit(MovReg { rm: r11, rn: r2 });
@@ -160,7 +160,7 @@ fn build_title_engine_code(ko_cave_ram: u32) -> Vec<u8> {
     a.nop();
 
     // Load sprite index from secondary pointer table
-    a.mov_l_pool(ko_cave_ram + PTR_TABLE_OFFSET as u32, r7); // pool[0] SEC_PTR_TABLE
+    a.load_long_literal(ko_cave_ram + PTR_TABLE_OFFSET as u32, r7); // pool[0] SEC_PTR_TABLE
     a.emit(Add { rm: r2, rn: r7 });         // &SEC_PTR_TABLE[slot]
     a.emit(MovLLoad { rm: r7, rn: r7 });    // R7 = SEC_PTR_TABLE[slot]
     a.emit(Add { rm: r1, rn: r7 });         // &char_array[char_index]
@@ -172,8 +172,8 @@ fn build_title_engine_code(ko_cave_ram: u32) -> Vec<u8> {
     a.bt("handle_space");
 
     // Allocate sprite
-    a.mov_l_pool(RENDERING_CONTEXT, r4);     // pool[8] context
-    a.mov_l_pool(SPRITE_ALLOCATOR, r0);      // pool[7] allocator
+    a.load_long_literal(RENDERING_CONTEXT, r4);     // pool[8] context
+    a.load_long_literal(SPRITE_ALLOCATOR, r0);      // pool[7] allocator
     a.emit(Jsr { rm: r0 });                 // call sprite allocator
     a.emit(MovImm { imm: 0, rn: r5 });      // delay slot: R5 = 0
     a.emit(MovReg { rm: r0, rn: r13 });     // R13 = new_sprite_ptr
@@ -187,16 +187,16 @@ fn build_title_engine_code(ko_cave_ram: u32) -> Vec<u8> {
 
     // ── load_perchar_y ──
     a.label("load_perchar_y");
-    a.mov_l_pool(ko_cave_ram + PERCHAR_Y_OFFSET as u32, r0); // pool[9] PERCHAR_Y
+    a.load_long_literal(ko_cave_ram + PERCHAR_Y_OFFSET as u32, r0); // pool[9] PERCHAR_Y
     a.emit(Add { rm: r7, rn: r0 });
     a.emit(MovBLoad { rm: r0, rn: r0 });
     a.emit(LdsFpul { rm: r0 });
-    a.emit(Fsts { frn: fr15 });             // FRn = bitcast(FPUL) — FSTS는 비트 복사 (y_offset → FR15)
+    a.emit(Float { frn: fr15 });             // FLOAT FPUL,FR15
     a.emit(Fadd { frm: fr15, frn: fr5 });   // FR5 += y_offset
     // (ASM 생성에서는 NOP 패딩 불필요)
 
     // BSR sub_8C0D0120 — 수동 displacement 계산
-    let bsr_pc = a.current_addr();
+    let bsr_pc = a.next_instruction_address();
     let bsr_disp = ((SUB_0120 as i64) - (bsr_pc as i64 + 4)) / 2;
     a.emit(Bsr { disp: bsr_disp as i16 });
     a.emit(MovImm { imm: 1, rn: r6 });      // delay slot: R6 = 1
@@ -209,7 +209,7 @@ fn build_title_engine_code(ko_cave_ram: u32) -> Vec<u8> {
     a.emit(MovReg { rm: r12, rn: r0 });
     a.emit(CmpEqImm { imm: 0 });            // R12 == NULL?
     a.bf("skip_global_set");
-    a.mov_l_pool(GLOBAL_SPRITE_PTR, r0);     // pool[6]
+    a.load_long_literal(GLOBAL_SPRITE_PTR, r0);     // pool[6]
     a.emit(MovLStore { rm: r13, rn: r0 });   // [global_sprite_ptr] = new_sprite
 
     a.label("skip_global_set");
@@ -229,15 +229,15 @@ fn build_title_engine_code(ko_cave_ram: u32) -> Vec<u8> {
 
     // ── load_perchar_x ──
     a.label("load_perchar_x");
-    a.mov_l_pool(ko_cave_ram + PERCHAR_X_OFFSET as u32, r0); // pool[5] PERCHAR_X
+    a.load_long_literal(ko_cave_ram + PERCHAR_X_OFFSET as u32, r0); // pool[5] PERCHAR_X
     a.emit(Add { rm: r7, rn: r0 });
     a.emit(MovBLoad { rm: r0, rn: r0 });
     a.emit(LdsFpul { rm: r0 });
-    a.emit(Fsts { frn: fr15 });             // FRn = bitcast(FPUL) — FSTS는 비트 복사 (x_offset → FR15)
-    a.emit(FMovSLoad { rm: r15, frn: fr4 }); // FR4 = [SP+0]
+    a.emit(Float { frn: fr15 });             // FLOAT FPUL,FR15
+    a.emit(FmovLoad { rm: r15, frn: fr4 }); // FR4 = [SP+0]
     a.emit(Fadd { frm: fr15, frn: fr4 });   // FR4 += x_offset
     a.bra("load_perchar_y");
-    a.emit(FMovSStore { frm: fr4, rn: r15 }); // delay slot: [SP+0] = FR4
+    a.emit(FmovStore { frm: fr4, rn: r15 }); // delay slot: [SP+0] = FR4
 
     // ── dec_counter + set link value ──
     a.label("dec_counter");
@@ -254,12 +254,12 @@ fn build_title_engine_code(ko_cave_ram: u32) -> Vec<u8> {
 
     // ═══ SUBROUTINE: update_width (0x02E0) ═══
     a.label("update_width");
-    a.mov_l_pool(ko_cave_ram + PERCHAR_W_OFFSET as u32, r0); // pool[1] PERCHAR_W
+    a.load_long_literal(ko_cave_ram + PERCHAR_W_OFFSET as u32, r0); // pool[1] PERCHAR_W
     a.emit(Add { rm: r7, rn: r0 });
     a.emit(MovBLoad { rm: r0, rn: r0 });
     a.emit(LdsFpul { rm: r0 });
-    a.emit(Fsts { frn: fr15 });             // FRn = bitcast(FPUL) — FSTS는 비트 복사 (width → FR15)
-    a.emit(FMovSLoad { rm: r15, frn: fr4 }); // FR4 = [SP+0]
+    a.emit(Float { frn: fr15 });             // FLOAT FPUL,FR15
+    a.emit(FmovLoad { rm: r15, frn: fr4 }); // FR4 = [SP+0]
     a.bra("load_x_advance");
     a.emit(Fadd { frm: fr15, frn: fr4 });   // delay slot: FR4 += width
 
@@ -274,7 +274,7 @@ fn build_title_engine_code(ko_cave_ram: u32) -> Vec<u8> {
     a.label("end");
     a.emit(AddImm { imm: 12, rn: r15 });           // 스택 프레임 해제
     a.emit(LdsLPr { rm: r15 });                     // pop PR
-    a.emit(FMovSLoadInc { rm: r15, frn: fr15 });    // pop FR15
+    a.emit(FmovLoadPostInc { rm: r15, frn: fr15 });    // pop FR15
     a.emit(MovLLoadPostInc { rm: r15, rn: r11 });   // pop R11
     a.emit(MovLLoadPostInc { rm: r15, rn: r12 });   // pop R12
     a.emit(MovLLoadPostInc { rm: r15, rn: r13 });   // pop R13
@@ -284,7 +284,7 @@ fn build_title_engine_code(ko_cave_ram: u32) -> Vec<u8> {
 
     // 리터럴풀 자동 배치는 finalize()에서 처리
 
-    a.finalize().expect("타이틀 렌더링 엔진 어셈블 실패")
+    a.finish().expect("타이틀 렌더링 엔진 어셈블 실패")
 }
 
 /// 타이틀 엔진 전체 패치 생성 (코드+리터럴풀 + BRA 리다이렉트 10개).

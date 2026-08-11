@@ -1,5 +1,6 @@
 //! 텍스처 교체/베이킹 파이프라인 — BuildPipeline 구조체 + Phase 6 텍스처 교체 함수들.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -11,7 +12,7 @@ use crate::option;
 use crate::option_title;
 use crate::pvr;
 use crate::system_texture;
-use crate::disc_util::{find_track_for_lba, replace_disc_file, load_font};
+use crate::disc_util::{find_track_for_lba, load_font};
 use crate::build::{BuildConfig, FontCache};
 
 /// JP CNX → 압축해제 → PVR 파싱 → RGBA 디코딩 헬퍼.
@@ -25,11 +26,123 @@ fn decode_cnx_to_rgba(cnx_data: &[u8], name: &str) -> Result<(Vec<u8>, usize, us
     Ok((rgba, tex.width as usize, tex.height as usize))
 }
 
+/// NUMBER.CNX는 원본 아이콘/기호 픽셀을 보존하고, 안전 tail 슬롯만 한글 ext로 덮는다.
+fn compose_number_atlas_from_original(
+    original_rgba: &[u8],
+    original_width: usize,
+    original_height: usize,
+    ext_atlas: &font::FontAtlas,
+) -> Result<font::FontAtlas> {
+    anyhow::ensure!(
+        original_width == ext_atlas.width as usize && original_height == ext_atlas.height as usize,
+        "NUMBER 원본 크기 불일치: 원본 {}x{}, atlas {}x{}",
+        original_width, original_height, ext_atlas.width, ext_atlas.height
+    );
+
+    let cell_w = ext_atlas.width as usize / ext_atlas.columns as usize;
+    let cell_h = ext_atlas.height as usize / ext_atlas.rows as usize;
+    let mut rgba = original_rgba.to_vec();
+
+    for &slot in font::NUMBER_FONT_REBUILD_PHYSICAL_SLOTS
+        .iter()
+        .chain(font::NUMBER_EXT_PHYSICAL_SLOTS.iter())
+    {
+        if !matches!(ext_atlas.chars.get(slot), Some(Some(_))) {
+            continue;
+        }
+
+        let col = slot % ext_atlas.columns as usize;
+        let row = slot / ext_atlas.columns as usize;
+        let sx = col * cell_w;
+        let sy = row * cell_h;
+
+        for y in 0..cell_h {
+            let src = ((sy + y) * ext_atlas.width as usize + sx) * 4;
+            let dst = ((sy + y) * original_width + sx) * 4;
+            let len = cell_w * 4;
+            rgba[dst..dst + len].copy_from_slice(&ext_atlas.rgba[src..src + len]);
+        }
+    }
+
+    Ok(font::FontAtlas {
+        name: ext_atlas.name.clone(),
+        width: ext_atlas.width,
+        height: ext_atlas.height,
+        rgba,
+        chars: ext_atlas.chars.clone(),
+        columns: ext_atlas.columns,
+        rows: ext_atlas.rows,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pixel_at(rgba: &[u8], width: usize, x: usize, y: usize) -> &[u8] {
+        let offset = (y * width + x) * 4;
+        &rgba[offset..offset + 4]
+    }
+
+    #[test]
+    fn number_composition_preserves_original_and_overlays_ext_only() {
+        let width = 256usize;
+        let height = 256usize;
+        let mut original = vec![0u8; width * height * 4];
+        for px in original.chunks_exact_mut(4) {
+            px.copy_from_slice(&[1, 2, 3, 255]);
+        }
+
+        let mut ext_rgba = vec![0u8; width * height * 4];
+        let mut chars = vec![None; 64];
+        let rebuild_slot = 18usize; // '?': 일반 문자라 KO 폰트로 다시 덮는다.
+        let overlay_slot = font::NUMBER_EXT_PHYSICAL_SLOTS[0];
+        chars[rebuild_slot] = Some('?');
+        chars[overlay_slot] = Some('A');
+
+        let cell = 32usize;
+        let rx0 = (rebuild_slot % 8) * cell;
+        let ry0 = (rebuild_slot / 8) * cell;
+        for y in ry0..ry0 + cell {
+            for x in rx0..rx0 + cell {
+                let offset = (y * width + x) * 4;
+                ext_rgba[offset..offset + 4].copy_from_slice(&[6, 5, 4, 255]);
+            }
+        }
+
+        let x0 = (overlay_slot % 8) * cell;
+        let y0 = (overlay_slot / 8) * cell;
+        for y in y0..y0 + cell {
+            for x in x0..x0 + cell {
+                let offset = (y * width + x) * 4;
+                ext_rgba[offset..offset + 4].copy_from_slice(&[9, 8, 7, 255]);
+            }
+        }
+
+        let atlas = font::FontAtlas {
+            name: "NUMBER".to_string(),
+            width: width as u32,
+            height: height as u32,
+            rgba: ext_rgba,
+            chars,
+            columns: 8,
+            rows: 8,
+        };
+
+        let composed = compose_number_atlas_from_original(&original, width, height, &atlas).unwrap();
+
+        assert_eq!(pixel_at(&composed.rgba, width, rx0, ry0), &[6, 5, 4, 255]);
+        assert_eq!(pixel_at(&composed.rgba, width, 7 * cell, 4 * cell), &[1, 2, 3, 255]);
+        assert_eq!(pixel_at(&composed.rgba, width, x0, y0), &[9, 8, 7, 255]);
+        assert_eq!(pixel_at(&composed.rgba, width, x0 + cell, y0), &[1, 2, 3, 255]);
+    }
+}
+
 /// 빌드 파이프라인 공유 상태 — 텍스처 교체 단계에서 공통으로 사용.
 pub(crate) struct BuildPipeline {
     pub(crate) data_tracks: Vec<(u32, DiscImage)>,
-    pub(crate) patched_root_dir: Vec<u8>,
-    pub(crate) next_free_lba: u32,
+    /// 파일명 → 새 데이터 (Phase 6에서 수집, 후처리에서 일괄 ISO 재빌드)
+    pub(crate) replacements: HashMap<String, Vec<u8>>,
 }
 
 /// FONTNAZO/FONTDRAW 생성 결과.
@@ -78,34 +191,55 @@ pub(crate) fn replace_font_textures(
     comparison_dir: &Path,
 ) -> Result<()> {
     println!("\n폰트 텍스처 교체...");
-    for (i, (cnx_name, file_entry)) in font_entries.iter().enumerate() {
-        let atlas = if i < atlases.len() { &atlases[i] } else { number_atlas };
-        let pvr_bytes = if atlas.width == atlas.height {
-            font::atlas_to_pvr_twiddled_bytes(atlas)
-        } else {
-            font::atlas_to_pvr_bytes(atlas)
+    anyhow::ensure!(atlases.len() >= 3, "스토리 폰트 아틀라스가 부족합니다: {}", atlases.len());
+    for (cnx_name, file_entry) in font_entries {
+        let atlas = match cnx_name.as_str() {
+            "HIRA.CNX" => &atlases[0],
+            "KATA.CNX" => &atlases[1],
+            "KANJI.CNX" => &atlases[2],
+            "NUMBER.CNX" => number_atlas,
+            _ => anyhow::bail!("알 수 없는 폰트 텍스처: {}", cnx_name),
         };
-        let cnx_bytes = compression::compress(&pvr_bytes, b"pvr");
 
         // JP 텍스처 디코딩 → 비교 PNG
         let track_idx = find_track_for_lba(&pipeline.data_tracks, file_entry.lba)
             .with_context(|| format!("{} 트랙 찾기 실패", cnx_name))?;
         let jp_cnx = pipeline.data_tracks[track_idx].1
             .extract_file(file_entry.lba, file_entry.size)?;
-        if let Ok((jp_rgba, _, _)) = decode_cnx_to_rgba(&jp_cnx, cnx_name) {
+        let jp_decoded = decode_cnx_to_rgba(&jp_cnx, cnx_name).ok();
+        let composed_number = if cnx_name == "NUMBER.CNX" {
+            let (jp_rgba, jp_w, jp_h) = jp_decoded.as_ref()
+                .context("NUMBER.CNX 원본 디코딩 실패")?;
+            Some(compose_number_atlas_from_original(
+                jp_rgba,
+                *jp_w,
+                *jp_h,
+                number_atlas,
+            )?)
+        } else {
+            None
+        };
+        let output_atlas = composed_number.as_ref().unwrap_or(atlas);
+
+        let pvr_bytes = if output_atlas.width == output_atlas.height {
+            font::atlas_to_pvr_twiddled_bytes(output_atlas)
+        } else {
+            font::atlas_to_pvr_bytes(output_atlas)
+        };
+        let cnx_bytes = compression::compress(&pvr_bytes, b"pvr");
+
+        if let Some((jp_rgba, _, _)) = jp_decoded.as_ref() {
             let base_name = cnx_name.trim_end_matches(".CNX");
             let _ = system_texture::save_rgba_comparison_png(
-                &jp_rgba, &atlas.rgba,
-                atlas.width as usize, atlas.height as usize,
+                jp_rgba, &output_atlas.rgba,
+                output_atlas.width as usize, output_atlas.height as usize,
                 comparison_dir, base_name,
             );
         }
 
-        replace_disc_file(
-            &mut pipeline.data_tracks, &mut pipeline.patched_root_dir,
-            cnx_name, file_entry.lba, file_entry.size,
-            &cnx_bytes, &mut pipeline.next_free_lba,
-        )?;
+        if let Some(old) = pipeline.replacements.insert(cnx_name.to_string(), cnx_bytes) {
+            println!("  [경고] {} 중복 교체 ({} → {} bytes)", cnx_name, old.len(), pipeline.replacements[cnx_name].len());
+        }
     }
     Ok(())
 }
@@ -121,15 +255,10 @@ pub(crate) fn replace_opening_textures(
     }
     println!("\n오프닝 자막 텍스처 디스크 기록...");
     for (cnx_name, cnx_bytes) in subtitle_baked_files {
-        if let Some((_, file_entry)) = opening_entries
-            .iter()
-            .find(|(name, _)| name == cnx_name)
-        {
-            replace_disc_file(
-                &mut pipeline.data_tracks, &mut pipeline.patched_root_dir,
-                cnx_name, file_entry.lba, file_entry.size,
-                cnx_bytes, &mut pipeline.next_free_lba,
-            )?;
+        if opening_entries.iter().any(|(name, _)| name == cnx_name) {
+            if let Some(old) = pipeline.replacements.insert(cnx_name.to_string(), cnx_bytes.clone()) {
+                println!("  [경고] {} 중복 교체 ({} → {} bytes)", cnx_name, old.len(), pipeline.replacements[cnx_name].len());
+            }
         }
     }
     Ok(())
@@ -159,11 +288,9 @@ pub(crate) fn replace_fontnazo_textures(
             );
         }
 
-        replace_disc_file(
-            &mut pipeline.data_tracks, &mut pipeline.patched_root_dir,
-            "FONTNAZO.CNX", fe.lba, fe.size,
-            &fnr.fontnazo_cnx, &mut pipeline.next_free_lba,
-        )?;
+        if let Some(old) = pipeline.replacements.insert("FONTNAZO.CNX".to_string(), fnr.fontnazo_cnx.clone()) {
+            println!("  [경고] FONTNAZO.CNX 중복 교체 ({} → {} bytes)", old.len(), pipeline.replacements["FONTNAZO.CNX"].len());
+        }
         println!("  FONTNAZO.CNX 한글 텍스처 교체 완료");
     }
 
@@ -182,21 +309,17 @@ pub(crate) fn replace_fontnazo_textures(
             // FONTDRAW 비교 PNG는 생성 시점(아래)에서 fnr.fontdraw_comparison_rgba로 처리
             // (팔레트가 이 시점에서 접근 불가 — 1ST_READ.BIN이 이미 move됨)
 
-            replace_disc_file(
-                &mut pipeline.data_tracks, &mut pipeline.patched_root_dir,
-                "FONTDRAW.CNX", fe.lba, fe.size,
-                fdraw, &mut pipeline.next_free_lba,
-            )?;
+            if let Some(old) = pipeline.replacements.insert("FONTDRAW.CNX".to_string(), fdraw.clone()) {
+                println!("  [경고] FONTDRAW.CNX 중복 교체 ({} → {} bytes)", old.len(), pipeline.replacements["FONTDRAW.CNX"].len());
+            }
             println!("  FONTDRAW.CNX 한글 텍스처 교체 완료");
         }
 
     // MODE_KAN.CNX 오버플로우 (비교 PNG는 생성 시점에서 이미 출력됨)
-    if let Some((ko_cnx, lba, size)) = &fnr.mode_kan_result {
-        replace_disc_file(
-            &mut pipeline.data_tracks, &mut pipeline.patched_root_dir,
-            "MODE_KAN.CNX", *lba, *size,
-            ko_cnx, &mut pipeline.next_free_lba,
-        )?;
+    if let Some((ko_cnx, _lba, _size)) = &fnr.mode_kan_result {
+        if let Some(old) = pipeline.replacements.insert("MODE_KAN.CNX".to_string(), ko_cnx.clone()) {
+            println!("  [경고] MODE_KAN.CNX 중복 교체 ({} → {} bytes)", old.len(), pipeline.replacements["MODE_KAN.CNX"].len());
+        }
     }
 
     Ok(())
@@ -244,11 +367,9 @@ pub(crate) fn bake_option_texture_phase(
         );
     }
 
-    replace_disc_file(
-        &mut pipeline.data_tracks, &mut pipeline.patched_root_dir,
-        "OPTION.CNX", option_entry.lba, option_entry.size,
-        &ko_cnx, &mut pipeline.next_free_lba,
-    )?;
+    if let Some(old) = pipeline.replacements.insert("OPTION.CNX".to_string(), ko_cnx) {
+        println!("  [경고] OPTION.CNX 중복 교체 ({} → {} bytes)", old.len(), pipeline.replacements["OPTION.CNX"].len());
+    }
     Ok(())
 }
 
@@ -306,11 +427,9 @@ pub(crate) fn bake_mode_textures(
                 }
             }
 
-            replace_disc_file(
-                &mut pipeline.data_tracks, &mut pipeline.patched_root_dir,
-                cnx_name, file_entry.lba, file_entry.size,
-                &ko_cnx, &mut pipeline.next_free_lba,
-            )?;
+            if let Some(old) = pipeline.replacements.insert(cnx_name.to_string(), ko_cnx) {
+                println!("  [경고] {} 중복 교체 ({} → {} bytes)", cnx_name, old.len(), pipeline.replacements[cnx_name].len());
+            }
         }
     }
     Ok(())
@@ -355,11 +474,9 @@ pub(crate) fn bake_subtitle_textures(
                 }
             }
 
-            replace_disc_file(
-                &mut pipeline.data_tracks, &mut pipeline.patched_root_dir,
-                cnx_name, file_entry.lba, file_entry.size,
-                &ko_cnx, &mut pipeline.next_free_lba,
-            )?;
+            if let Some(old) = pipeline.replacements.insert(cnx_name.to_string(), ko_cnx) {
+                println!("  [경고] {} 중복 교체 ({} → {} bytes)", cnx_name, old.len(), pipeline.replacements[cnx_name].len());
+            }
         }
     }
     Ok(())
@@ -422,11 +539,9 @@ pub(crate) fn bake_skill_texture_phase(
             &jp_cnx, &skills, font, skill_size, skill_spacing,
         ).context("SP_WIN 스킬 텍스처 베이킹 실패")?;
 
-        replace_disc_file(
-            &mut pipeline.data_tracks, &mut pipeline.patched_root_dir,
-            "SP_WIN.CNX", file_entry.lba, file_entry.size,
-            &ko_cnx, &mut pipeline.next_free_lba,
-        )?;
+        if let Some(old) = pipeline.replacements.insert("SP_WIN.CNX".to_string(), ko_cnx) {
+            println!("  [경고] SP_WIN.CNX 중복 교체 ({} → {} bytes)", old.len(), pipeline.replacements["SP_WIN.CNX"].len());
+        }
     }
     Ok(())
 }
@@ -491,11 +606,9 @@ pub(crate) fn replace_name_badges(
     let pvr_bytes = pvr::encode_pvr_argb1555_rect(&rgba, w, h);
     let ko_cnx = compression::compress(&pvr_bytes, b"bin");
 
-    replace_disc_file(
-        &mut pipeline.data_tracks, &mut pipeline.patched_root_dir,
-        "NAME.CNX", file_entry.lba, file_entry.size,
-        &ko_cnx, &mut pipeline.next_free_lba,
-    )?;
+    if let Some(old) = pipeline.replacements.insert("NAME.CNX".to_string(), ko_cnx) {
+        println!("  [경고] NAME.CNX 중복 교체 ({} → {} bytes)", old.len(), pipeline.replacements["NAME.CNX"].len());
+    }
     Ok(())
 }
 
@@ -570,11 +683,10 @@ pub(crate) fn bake_system_textures(
         system_texture::save_comparison_png(&result, &comparison_dir, base_name)
             .with_context(|| format!("{} 비교 PNG 생성 실패", cnx_name))?;
 
-        replace_disc_file(
-            &mut pipeline.data_tracks, &mut pipeline.patched_root_dir,
-            cnx_name, *lba, *size,
-            &result.cnx, &mut pipeline.next_free_lba,
-        )?;
+        if let Some(old) = pipeline.replacements.insert(cnx_name.to_string(), result.cnx) {
+            let name: &str = cnx_name;
+            println!("  [경고] {} 중복 교체 ({} → {} bytes)", name, old.len(), pipeline.replacements[name].len());
+        }
         println!("  {} 한글 텍스처 교체 완료", cnx_name);
     }
     // HYAKU 4종 (동일 레이아웃, label만 다름)
@@ -595,11 +707,10 @@ pub(crate) fn bake_system_textures(
             let result = system_texture::bake_hyaku(&jp_cnx, hyaku_font_ref, &sys_json, label, font_json)
                 .with_context(|| format!("{} 텍스처 베이킹 실패", hyaku_name))?;
             system_texture::save_comparison_png(&result, &comparison_dir, label)?;
-            replace_disc_file(
-                &mut pipeline.data_tracks, &mut pipeline.patched_root_dir,
-                hyaku_name, lba, size,
-                &result.cnx, &mut pipeline.next_free_lba,
-            )?;
+            if let Some(old) = pipeline.replacements.insert(hyaku_name.to_string(), result.cnx) {
+                let name: &str = hyaku_name;
+                println!("  [경고] {} 중복 교체 ({} → {} bytes)", name, old.len(), pipeline.replacements[name].len());
+            }
             println!("  {} 한글 텍스처 교체 완료", hyaku_name);
         }
     }
@@ -620,11 +731,9 @@ pub(crate) fn bake_system_textures(
             let result = system_texture::bake_hyku_b(&jp_cnx, hykub_font_ref, &sys_json, font_json)
                 .with_context(|| "HYKU_B 텍스처 베이킹 실패")?;
             system_texture::save_comparison_png(&result, &comparison_dir, "HYKU_B")?;
-            replace_disc_file(
-                &mut pipeline.data_tracks, &mut pipeline.patched_root_dir,
-                "HYKU_B.CNX", lba, size,
-                &result.cnx, &mut pipeline.next_free_lba,
-            )?;
+            if let Some(old) = pipeline.replacements.insert("HYKU_B.CNX".to_string(), result.cnx) {
+                println!("  [경고] HYKU_B.CNX 중복 교체 ({} → {} bytes)", old.len(), pipeline.replacements["HYKU_B.CNX"].len());
+            }
             println!("  HYKU_B.CNX 한글 텍스처 교체 완료");
         }
     }
@@ -648,11 +757,9 @@ pub(crate) fn bake_system_textures(
             let result = system_texture::bake_special_figure(&jp_cnx, &ko_png_path)
                 .context("SPECIAL_FIGURE 텍스처 베이킹 실패")?;
             system_texture::save_comparison_png(&result, &comparison_dir, "SPECIAL_FIGURE")?;
-            replace_disc_file(
-                &mut pipeline.data_tracks, &mut pipeline.patched_root_dir,
-                "SPECIAL_FIGURE.CNX", lba, size,
-                &result.cnx, &mut pipeline.next_free_lba,
-            )?;
+            if let Some(old) = pipeline.replacements.insert("SPECIAL_FIGURE.CNX".to_string(), result.cnx) {
+                println!("  [경고] SPECIAL_FIGURE.CNX 중복 교체 ({} → {} bytes)", old.len(), pipeline.replacements["SPECIAL_FIGURE.CNX"].len());
+            }
             println!("  SPECIAL_FIGURE.CNX 한글 텍스처 교체 완료");
         } else {
             println!("  SPECIAL_FIGURE: KO PNG 없음, 건너뜀 ({})", ko_png_path.display());
@@ -675,11 +782,9 @@ pub(crate) fn bake_system_textures(
         let result = system_texture::bake_font_1p2p_b(&jp_cnx, f1p2p_font_ref, font_json)
             .context("FONT_1P2P_B 텍스처 베이킹 실패")?;
         system_texture::save_comparison_png(&result, &comparison_dir, "FONT_1P2P_B")?;
-        replace_disc_file(
-            &mut pipeline.data_tracks, &mut pipeline.patched_root_dir,
-            "FONT_1P2P_B.CNX", lba, size,
-            &result.cnx, &mut pipeline.next_free_lba,
-        )?;
+        if let Some(old) = pipeline.replacements.insert("FONT_1P2P_B.CNX".to_string(), result.cnx) {
+            println!("  [경고] FONT_1P2P_B.CNX 중복 교체 ({} → {} bytes)", old.len(), pipeline.replacements["FONT_1P2P_B.CNX"].len());
+        }
         println!("  FONT_1P2P_B.CNX 한글 텍스처 교체 완료");
     }
 

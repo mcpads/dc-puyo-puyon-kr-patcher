@@ -15,7 +15,7 @@ use super::super::xref::XRefReport;
 /// 형식: `{addr:08X}  {opcode:04X}  {instruction:<30}`
 /// 뒤에 분기 대상 및 리터럴풀 값 주석 추가.
 pub fn format_listing_line(line: &DisasmLine, db: &AnalysisDb) -> String {
-    let inst_str = format!("{}", line.instruction);
+    let inst_str = line.instruction_text();
     let mut result = format!("{:08X}  {:04X}  {:<30}", line.addr, line.opcode, inst_str);
 
     // 분기 대상 주석

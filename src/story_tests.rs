@@ -549,3 +549,19 @@ fn test_scene_data_does_not_overwrite_subtable() {
     let null_term1 = u32::from_le_bytes(bin[sub1+4..sub1+8].try_into().unwrap());
     assert_eq!(null_term1, 0, "sub1 NULL 종료자가 훼손됨");
 }
+
+#[test]
+fn test_large_scene_fits_with_full_free_pool() {
+    let (mut bin, _, _) = make_two_master_bin();
+    let mapping = test_mapping();
+
+    let patch = PatchEntry {
+        id: "BIG".into(),
+        offset: STORY_START,
+        raw_bytes: vec![0x0B, 0xF0, 0x05, 0x00, 0x00, 0x00, 0x01, 0x00],
+        ko: "{ctrl:F00B:0005}가나다라마바사아자차가나다라마바사아자차".into(),
+    };
+
+    let result = relocate_story(&mut bin, &[patch], &mapping);
+    assert!(result.is_ok(), "큰 씬 배치 실패: {:?}", result.err());
+}

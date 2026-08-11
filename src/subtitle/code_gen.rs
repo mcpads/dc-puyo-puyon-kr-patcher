@@ -1,39 +1,40 @@
 //! SH-4 코드 생성: 트램폴린 + 컨트롤러 + 초기화 코드.
 
-use crate::sh4::asm::Assembler;
-use crate::sh4::encode::encode;
-use crate::sh4::instruction::{InstructionKind, Reg};
+use crate::sh4::ProgramAssembler;
+use crate::sh4::encode_instruction;
+use crate::sh4::{FloatRegister, Instruction, Register};
 
 /// KO 트램폴린 빌더 (12B 코드 + 8B 리턴 시퀀스 + 4B 리터럴풀 = 24B).
 ///
 /// NOP 24B 패딩(0x8C0E8948)에 삽입.
 /// JMP 기반 매 프레임 디투어: 프레임 카운터 증가 + 컨트롤러 호출.
 pub fn build_trampoline_ko(controller_addr: u32) -> Vec<u8> {
-    use InstructionKind::*;
+    use Instruction::*;
 
-    let r0 = Reg(0);
-    let r3 = Reg(3);
-    let r5 = Reg(5);
+    let r0 = Register::R0;
+    let r3 = Register::R3;
+    let r5 = Register::R5;
 
     let mut code = Vec::with_capacity(24);
 
     // === 트램폴린 진입 (0x8948, 12B) ===
     // disp = (0x8A04 - ((0x8948 & ~3) + 4)) / 4 = 46 = 0x2E
-    code.extend_from_slice(&encode(&MovLPcRel { disp: 0x2E, rn: r5 }).to_le_bytes());
-    code.extend_from_slice(&encode(&MovLLoad { rm: r5, rn: r3 }).to_le_bytes());
-    code.extend_from_slice(&encode(&AddImm { imm: 1, rn: r3 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&MovLPcRel { disp: 0x2E, rn: r5 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&MovLLoad { rm: r5, rn: r3 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&AddImm { imm: 1, rn: r3 }).to_le_bytes());
     // disp = (0x895C - ((0x894E & ~3) + 4)) / 4 = 3
-    code.extend_from_slice(&encode(&MovLPcRel { disp: 3, rn: r0 }).to_le_bytes());
-    code.extend_from_slice(&encode(&Jmp { rm: r0 }).to_le_bytes());
-    code.extend_from_slice(&encode(&MovLStore { rm: r3, rn: r5 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&MovLPcRel { disp: 3, rn: r0 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&Jmp { rm: r0 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&MovLStore { rm: r3, rn: r5 }).to_le_bytes());
 
     // === 복귀 시퀀스 (0x8954, 8B) ===
     // disp = (0x8A04 - ((0x8954 & ~3) + 4)) / 4 = 43 = 0x2B
-    code.extend_from_slice(&encode(&MovLPcRel { disp: 0x2B, rn: r5 }).to_le_bytes());
-    code.extend_from_slice(&encode(&MovLLoad { rm: r5, rn: r3 }).to_le_bytes());
-    // disp = (0x89D2 - (0x8958 + 4)) / 2 = 59 = 0x3B
-    code.extend_from_slice(&encode(&Bra { disp: 0x3B }).to_le_bytes());
-    code.extend_from_slice(&encode(&Nop).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&MovLPcRel { disp: 0x2B, rn: r5 }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&MovLLoad { rm: r5, rn: r3 }).to_le_bytes());
+    // disp = (0x89D6 - (0x8958 + 4)) / 2 = 61 = 0x3D
+    // (진입점 0x89C0 유지 → BRA가 0x89D2로 이동 → 복귀점 0x89D6)
+    code.extend_from_slice(&encode_instruction(&Bra { disp: 0x3D }).to_le_bytes());
+    code.extend_from_slice(&encode_instruction(&Nop).to_le_bytes());
 
     // === 리터럴풀 (0x895C, 4B) ===
     code.extend_from_slice(&controller_addr.to_le_bytes());
@@ -57,18 +58,18 @@ pub fn build_controller(
     return_addr: u32,
     max_subtitles: i8,
 ) -> Vec<u8> {
-    use InstructionKind::*;
+    use Instruction::*;
 
-    let r0 = Reg(0);
-    let r2 = Reg(2);
-    let r3 = Reg(3);
-    let r4 = Reg(4);
-    let r5 = Reg(5);
-    let r13 = Reg(13);
-    let r14 = Reg(14);
-    let r15 = Reg(15);
+    let r0 = Register::R0;
+    let r2 = Register::R2;
+    let r3 = Register::R3;
+    let r4 = Register::R4;
+    let r5 = Register::R5;
+    let r13 = Register::R13;
+    let r14 = Register::R14;
+    let r15 = Register::R15;
 
-    let mut a = Assembler::new(0); // base addr 무관
+    let mut a = ProgramAssembler::new(0); // base addr 무관
 
     // 프롤로그
     a.emit(StsLPr { rn: r15 });
@@ -76,7 +77,7 @@ pub fn build_controller(
     a.emit(MovLStorePreDec { rm: r13, rn: r15 });
 
     // 카운터 읽기
-    a.mov_l_pool(subtitle_counter_addr, r14);
+    a.load_long_literal(subtitle_counter_addr, r14);
     a.emit(MovLLoad { rm: r14, rn: r13 });
 
     // 경계 검사
@@ -85,11 +86,11 @@ pub fn build_controller(
     a.bt("done");
 
     // 프레임 카운터 읽기
-    a.mov_l_pool(frame_counter_addr, r0);
+    a.load_long_literal(frame_counter_addr, r0);
     a.emit(MovLLoad { rm: r0, rn: r3 });
 
     // 스폰 타이밍 비교
-    a.mov_l_pool(spawn_timing_addr, r0);
+    a.load_long_literal(spawn_timing_addr, r0);
     a.emit(MovReg { rm: r13, rn: r2 });
     a.emit(Shll { rn: r2 });
     a.emit(Add { rm: r2, rn: r0 });
@@ -98,8 +99,8 @@ pub fn build_controller(
     a.bf("done");
 
     // FSM 엔티티 스폰
-    a.mov_l_pool(fsm_callback_addr, r4);
-    a.mov_l_pool(task_spawn_addr, r0);
+    a.load_long_literal(fsm_callback_addr, r4);
+    a.load_long_literal(task_spawn_addr, r0);
     a.emit(Jsr { rm: r0 });
     a.emit(MovImm { imm: 2, rn: r5 }); // delay slot: priority=2
 
@@ -108,7 +109,7 @@ pub fn build_controller(
     a.emit(MovImm { imm: 0x78, rn: r0 });
     a.emit(MovImm { imm: 0, rn: r5 });
     a.emit(MovLR0StoreIndexed { rm: r5, rn: r4 });
-    a.mov_w_pool(actor_subtitle_offset, r0);
+    a.load_word_literal(actor_subtitle_offset, r0);
     a.emit(MovLR0StoreIndexed { rm: r13, rn: r4 });
 
     // 카운터 증가
@@ -120,11 +121,11 @@ pub fn build_controller(
     a.emit(MovLLoadPostInc { rm: r15, rn: r13 });
     a.emit(MovLLoadPostInc { rm: r15, rn: r14 });
     a.emit(LdsLPr { rm: r15 });
-    a.mov_l_pool(return_addr, r0);
+    a.load_long_literal(return_addr, r0);
     a.emit(Jmp { rm: r0 });
     a.nop();
 
-    a.finalize().expect("컨트롤러 어셈블 실패")
+    a.finish().expect("컨트롤러 어셈블 실패")
 }
 
 /// FSM 콜백 코드 + 리터럴풀 생성.
@@ -140,13 +141,13 @@ pub fn build_controller(
 /// 릴로케이션 대상: coords, dismiss_timing, scene_map, scene_count 포인터.
 /// 불변 엔트리는 생성 시 직접 배치.
 pub fn build_fsm_callback() -> (Vec<u8>, FsmRelocOffsets) {
-    use InstructionKind::*;
+    use Instruction::*;
 
-    let r0 = Reg(0); let r1 = Reg(1); let r2 = Reg(2); let r3 = Reg(3);
-    let r4 = Reg(4); let r5 = Reg(5); let r6 = Reg(6);
-    let r14 = Reg(14); let r15 = Reg(15);
-    let fr3 = crate::sh4::instruction::FReg(3);
-    let fr15 = crate::sh4::instruction::FReg(15);
+    let r0 = Register::R0; let r1 = Register::R1; let r2 = Register::R2; let r3 = Register::R3;
+    let r4 = Register::R4; let r5 = Register::R5; let r6 = Register::R6;
+    let r14 = Register::R14; let r15 = Register::R15;
+    let fr3 = FloatRegister::new(3).expect("valid SH-4 float register");
+    let fr15 = FloatRegister::new(15).expect("valid SH-4 float register");
 
     // 릴로케이션 플레이스홀더 (finalize 후 검색용 센티넬)
     const SENTINEL_COORDS: u32 = 0xDE_AD_00_01;
@@ -163,11 +164,11 @@ pub fn build_fsm_callback() -> (Vec<u8>, FsmRelocOffsets) {
     const SPRITE_PARAM: u32 = 0xFFFF_B1EA; // -19990
     const FRAME_COUNTER: u32 = super::constants::FRAME_COUNTER_RAM;
 
-    let mut a = Assembler::new(0);
+    let mut a = ProgramAssembler::new(0);
 
     // ═══ 프롤로그 ═══
     a.emit(MovLStorePreDec { rm: r14, rn: r15 });    // push R14
-    a.emit(FMovSStoreDec { frm: fr15, rn: r15 });  // push FR15
+    a.emit(FmovStorePreDec { frm: fr15, rn: r15 });  // push FR15
     a.emit(StsLPr { rn: r15 });                       // push PR
     a.emit(Fldi1 { frn: fr15 });                       // FR15 = 1.0
     a.emit(MovReg { rm: r4, rn: r14 });                // R14 = actor
@@ -187,34 +188,34 @@ pub fn build_fsm_callback() -> (Vec<u8>, FsmRelocOffsets) {
     // ═══ 에필로그 ═══
     a.label("epilogue");
     a.emit(LdsLPr { rm: r15 });                        // pop PR
-    a.emit(FMovSLoadInc { rm: r15, frn: fr15 });    // pop FR15
+    a.emit(FmovLoadPostInc { rm: r15, frn: fr15 });    // pop FR15
     a.emit(Rts);
     a.emit(MovLLoadPostInc { rm: r15, rn: r14 });     // delay slot: pop R14
     a.nop();
 
     // ═══ STATE 3: ADVANCE (페이드인 틱) ═══
     a.label("advance");
-    a.mov_w_pool(0x013C, r0);                          // actor counter 오프셋
+    a.load_word_literal(0x013C, r0);                          // actor counter 오프셋
     a.emit(MovLR0LoadIndexed { rm: r14, rn: r3 });     // R3 = actor[0x13C]
     a.emit(AddImm { imm: -2, rn: r3 });               // R3 -= 2
     a.emit(MovLR0StoreIndexed { rm: r3, rn: r14 });    // actor[0x13C] = R3
-    a.mov_l_pool(FN_ADVANCE, r0);
+    a.load_long_literal(FN_ADVANCE, r0);
     a.emit(Jmp { rm: r0 });
     a.nop();
 
     // ═══ STATE 1: RETREAT (페이드아웃 틱) ═══
     a.label("retreat");
-    a.mov_w_pool(0x013C, r0);
+    a.load_word_literal(0x013C, r0);
     a.emit(MovLR0LoadIndexed { rm: r14, rn: r3 });
     a.emit(AddImm { imm: 2, rn: r3 });
     a.emit(MovLR0StoreIndexed { rm: r3, rn: r14 });
-    a.mov_l_pool(FN_RETREAT, r0);
+    a.load_long_literal(FN_RETREAT, r0);
     a.emit(Jmp { rm: r0 });
     a.nop();
 
     // ═══ STATE DEFAULT (0 또는 2) ═══
     a.label("default");
-    a.mov_w_pool(0x0138, r1);                          // subtitle_index 오프셋
+    a.load_word_literal(0x0138, r1);                          // subtitle_index 오프셋
     a.emit(Add { rm: r1, rn: r4 });                    // R4 = actor + 0x138
     a.emit(MovLLoad { rm: r4, rn: r4 });               // R4 = actor[0x138] = subtitle_index
     a.emit(CmpEqImm { imm: 0 });                      // state == 0?
@@ -224,21 +225,21 @@ pub fn build_fsm_callback() -> (Vec<u8>, FsmRelocOffsets) {
 
     // ═══ STATE 2: ACTIVE (dismiss 체크) ═══
     a.label("active");
-    a.mov_l_pool(SENTINEL_DISMISS, r0);                // dismiss_timing 포인터
+    a.load_long_literal(SENTINEL_DISMISS, r0);                // dismiss_timing 포인터
     a.emit(Shll { rn: r4 });                           // R4 = idx * 2
     a.emit(MovWR0LoadIndexed { rm: r4, rn: r4 });      // R4 = dismiss_timing[idx]
-    a.mov_l_pool(FRAME_COUNTER, r0);                   // &frame_counter
+    a.load_long_literal(FRAME_COUNTER, r0);                   // &frame_counter
     a.emit(MovLLoad { rm: r0, rn: r0 });               // R0 = frame_counter
     a.emit(CmpGt { rm: r4, rn: r0 });                  // frame > dismiss?
     a.bf("epilogue");
-    a.mov_l_pool(FN_TRANSITION, r0);
+    a.load_long_literal(FN_TRANSITION, r0);
     a.emit(Jmp { rm: r0 });
     a.nop();
     a.nop();
 
     // ═══ STATE 0: INIT ═══
     a.label("init");
-    a.mov_l_pool(FN_INIT_ENTITY, r3);
+    a.load_long_literal(FN_INIT_ENTITY, r3);
     a.emit(MovImm { imm: 10, rn: r5 });               // priority = 10
     a.emit(Jsr { rm: r3 });
     a.emit(MovReg { rm: r14, rn: r4 });                // delay slot: R4 = actor
@@ -248,64 +249,64 @@ pub fn build_fsm_callback() -> (Vec<u8>, FsmRelocOffsets) {
     a.emit(MovLDispStore { disp: 6, rm: r2, rn: r14 }); // actor[0x18] = 1 (display)
     a.emit(MovReg { rm: r14, rn: r3 });
     a.emit(AddImm { imm: 80, rn: r3 });               // R3 = actor + 0x50
-    a.emit(FMovSStore { frm: fr15, rn: r3 });           // actor[0x50] = 1.0 (scale_x)
+    a.emit(FmovStore { frm: fr15, rn: r3 });           // actor[0x50] = 1.0 (scale_x)
     a.emit(MovImm { imm: 84, rn: r0 });               // 0x54
-    a.emit(FMovSStoreR0 { frm: fr15, rn: r14 });        // actor[0x54] = 1.0 (scale_y)
+    a.emit(FmovStoreIndexed { frm: fr15, rn: r14 });        // actor[0x54] = 1.0 (scale_y)
     a.emit(MovImm { imm: 48, rn: r0 });               // 0x30
     a.emit(Fldi0 { frn: fr3 });                        // FR3 = 0.0
-    a.emit(FMovSStoreR0 { frm: fr3, rn: r14 });         // actor[0x30] = 0.0
+    a.emit(FmovStoreIndexed { frm: fr3, rn: r14 });         // actor[0x30] = 0.0
 
     // subtitle_index 로드 + 스프라이트 파라미터 계산
-    a.mov_w_pool(0x0138, r1);
+    a.load_word_literal(0x0138, r1);
     a.emit(MovReg { rm: r14, rn: r3 });
     a.emit(Add { rm: r1, rn: r3 });
     a.emit(MovLLoad { rm: r3, rn: r2 });               // R2 = subtitle_index
-    a.mov_l_pool(SPRITE_PARAM, r0);                    // 0xFFFFB1EA
+    a.load_long_literal(SPRITE_PARAM, r0);                    // 0xFFFFB1EA
     a.emit(Add { rm: r2, rn: r0 });                    // R0 = idx + offset
     a.emit(LdsFpul { rm: r0 });                        // FPUL = R0
-    a.emit(Fsts { frn: fr3 });                          // FRn = bitcast(FPUL) — FSTS는 비트 복사, int→float 변환 아님
+    a.emit(Float { frn: fr3 });                          // FLOAT FPUL,FR3
     a.emit(MovImm { imm: 0x4C, rn: r0 });
-    a.emit(FMovSStoreR0 { frm: fr3, rn: r14 });         // actor[0x4C] = float(idx+offset)
+    a.emit(FmovStoreIndexed { frm: fr3, rn: r14 });         // actor[0x4C] = float(idx+offset)
 
     // scene_map[idx], scene_count[idx] 로드
-    a.mov_l_pool(SENTINEL_SCENE_MAP, r0);
+    a.load_long_literal(SENTINEL_SCENE_MAP, r0);
     a.emit(Add { rm: r2, rn: r0 });
     a.emit(MovBLoad { rm: r0, rn: r5 });               // R5 = scene_map[idx]
-    a.mov_l_pool(SENTINEL_SCENE_COUNT, r0);
+    a.load_long_literal(SENTINEL_SCENE_COUNT, r0);
     a.emit(Add { rm: r2, rn: r0 });
     a.emit(MovBLoad { rm: r0, rn: r6 });               // R6 = scene_count[idx]
 
     // coords[idx] 로드 + 위치 설정
-    a.mov_l_pool(SENTINEL_COORDS, r0);
+    a.load_long_literal(SENTINEL_COORDS, r0);
     a.emit(Shll2 { rn: r2 });                          // R2 = idx * 4
     a.emit(Add { rm: r2, rn: r0 });                    // R0 = &coords[idx]
     a.emit(MovWLoad { rm: r0, rn: r2 });               // R2 = coords[idx].x
     a.emit(LdsFpul { rm: r2 });
-    a.emit(Fsts { frn: fr3 });                          // FR3 = float(x)
+    a.emit(Float { frn: fr3 });                          // FR3 = float(x)
     a.emit(MovReg { rm: r14, rn: r4 });
     a.emit(AddImm { imm: 68, rn: r4 });               // R4 = actor + 0x44
-    a.emit(FMovSStore { frm: fr3, rn: r4 });            // actor[0x44] = x
+    a.emit(FmovStore { frm: fr3, rn: r4 });            // actor[0x44] = x
     a.emit(AddImm { imm: 2, rn: r0 });                // &coords[idx].y
     a.emit(MovWLoad { rm: r0, rn: r2 });               // R2 = coords[idx].y
     a.emit(LdsFpul { rm: r2 });
-    a.emit(Fsts { frn: fr3 });                          // FR3 = float(y)
+    a.emit(Float { frn: fr3 });                          // FR3 = float(y)
     a.emit(AddImm { imm: 4, rn: r4 });                // R4 = actor + 0x48
-    a.emit(FMovSStore { frm: fr3, rn: r4 });            // actor[0x48] = y
+    a.emit(FmovStore { frm: fr3, rn: r4 });            // actor[0x48] = y
 
     // fn_setup_sprite 호출
-    a.mov_l_pool(FN_SETUP_SPRITE, r3);
+    a.load_long_literal(FN_SETUP_SPRITE, r3);
     a.emit(Jsr { rm: r3 });
     a.emit(MovReg { rm: r14, rn: r4 });                // delay slot: R4 = actor
 
     // 카운터 초기화 + fn_transition
-    a.mov_w_pool(0x013C, r0);
+    a.load_word_literal(0x013C, r0);
     a.emit(MovImm { imm: 0, rn: r2 });
-    a.mov_l_pool(FN_TRANSITION, r1);
+    a.load_long_literal(FN_TRANSITION, r1);
     a.emit(Jmp { rm: r1 });
     a.emit(MovLR0StoreIndexed { rm: r2, rn: r14 });   // delay slot: actor[0x13C] = 0
     a.nop();
 
-    let code = a.finalize().expect("FSM 콜백 어셈블 실패");
+    let code = a.finish().expect("FSM 콜백 어셈블 실패");
 
     // 센티넬 검색으로 릴로케이션 오프셋 결정
     let find_sentinel = |sentinel: u32| -> usize {
@@ -345,15 +346,45 @@ pub fn build_init_code(
     orig_r1_value: u32,
     return_dc: u32,
 ) -> Vec<u8> {
-    let mut a = Assembler::new(init_cave_dc);
-    a.mov_l_pool(subtitle_ctr_dc, Reg(0));
-    a.emit(InstructionKind::MovImm { imm: 0, rn: Reg(3) });
-    a.emit(InstructionKind::MovLStore { rm: Reg(3), rn: Reg(0) });
-    a.mov_l_pool(orig_r2_value, Reg(2));
-    a.mov_l_pool(orig_r1_value, Reg(1));
-    a.mov_l_pool(return_dc, Reg(0));
-    a.emit(InstructionKind::Jmp { rm: Reg(0) });
+    let mut a = ProgramAssembler::new(init_cave_dc);
+    a.load_long_literal(subtitle_ctr_dc, Register::R0);
+    a.emit(Instruction::MovImm { imm: 0, rn: Register::R3 });
+    a.emit(Instruction::MovLStore { rm: Register::R3, rn: Register::R0 });
+    a.load_long_literal(orig_r2_value, Register::R2);
+    a.load_long_literal(orig_r1_value, Register::R1);
+    a.load_long_literal(return_dc, Register::R0);
+    a.emit(Instruction::Jmp { rm: Register::R0 });
     a.nop();
-    a.finalize().expect("초기화 코드 어셈블 실패")
+    a.finish().expect("초기화 코드 어셈블 실패")
 }
 
+/// EN 방식 인라인 init 코드 (18B = 14B 코드 + 4B litpool).
+///
+/// NOP 패딩 영역(0x8D8A)에 직접 배치. 리터럴풀 침범 없이
+/// subtitle_counter를 0으로 리셋하고 R2/R1을 원본 litpool에서 복원.
+///
+/// ```text
+/// 0x8D8A: MOV.L @(3,PC),R4    ; counter addr (litpool 0x8D98)
+/// 0x8D8C: MOV #0,R1
+/// 0x8D8E: MOV.L R1,@R4        ; *counter = 0
+/// 0x8D90: MOV.L @(10,PC),R2   ; 원본 R2 (litpool 0x8DBC)
+/// 0x8D92: MOV.L @(9,PC),R1    ; 원본 R1 (litpool 0x8DB8)
+/// 0x8D94: BRA -21 → 0x8D6E    ; NOP으로 복귀, 0x8D70 계속
+/// 0x8D96: NOP
+/// 0x8D98: [subtitle_counter DC addr]
+/// ```
+pub fn build_inline_init(subtitle_ctr_dc: u32) -> [u8; 18] {
+    #[rustfmt::skip]
+    let mut code: [u8; 18] = [
+        0x03, 0xD4,             // MOV.L @(3,PC),R4
+        0x00, 0xE1,             // MOV #0,R1
+        0x12, 0x24,             // MOV.L R1,@R4
+        0x0A, 0xD2,             // MOV.L @(10,PC),R2
+        0x09, 0xD1,             // MOV.L @(9,PC),R1
+        0xEB, 0xAF,             // BRA -21 → 0x8D6E
+        0x09, 0x00,             // NOP (delay slot)
+        0x00, 0x00, 0x00, 0x00, // litpool: subtitle_counter DC addr
+    ];
+    code[14..18].copy_from_slice(&subtitle_ctr_dc.to_le_bytes());
+    code
+}

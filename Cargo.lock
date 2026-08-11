@@ -238,8 +238,10 @@ dependencies = [
  "png",
  "serde",
  "serde_json",
+ "sh4",
  "tempfile",
  "thiserror",
+ "typed-isa-core",
  "zip",
 ]
 
@@ -700,6 +702,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sh4"
+version = "0.1.0"
+source = "git+https://github.com/mcpads/retro-typed-isa.git?rev=7afd6a33df7b91198f9bdd3bd1c992d1a211d5de#7afd6a33df7b91198f9bdd3bd1c992d1a211d5de"
+dependencies = [
+ "thiserror",
+ "typed-isa-core",
+]
+
+[[package]]
 name = "sha1"
 version = "0.10.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -814,6 +825,11 @@ name = "ttf-parser"
 version = "0.21.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2c591d83f69777866b9126b24c6dd9a18351f177e49d625920d19f989fd31cf8"
+
+[[package]]
+name = "typed-isa-core"
+version = "0.1.0"
+source = "git+https://github.com/mcpads/retro-typed-isa.git?rev=7afd6a33df7b91198f9bdd3bd1c992d1a211d5de#7afd6a33df7b91198f9bdd3bd1c992d1a211d5de"
 
 [[package]]
 name = "typed-path"

@@ -5,7 +5,7 @@
 
 use super::address::VAddr;
 use super::analysis::{AnalysisDb, XRefKind};
-use crate::sh4::{InstructionKind, Reg};
+use crate::sh4::{self, Instruction, Register};
 
 /// 감지된 루프 정보.
 #[derive(Debug, Clone)]
@@ -78,40 +78,43 @@ fn find_loop_bound(db: &AnalysisDb, backedge_addr: VAddr) -> Option<(u32, u32)> 
         let check_addr = backedge_addr.checked_sub(offset)?;
         let line = db.instructions.get(&check_addr)?;
 
-        match &line.instruction.kind {
+        let Some(instruction) = line.typed_instruction() else {
+            continue;
+        };
+        match instruction {
             // CMP/EQ #imm, R0 — 즉시값으로 비교
-            InstructionKind::CmpEqImm { imm } => {
+            Instruction::CmpEqImm { imm } => {
                 let val = *imm as i32 as u32;
                 return Some((val, val));
             }
 
             // CMP/GE Rm, Rn — Rm의 값을 역추적
-            InstructionKind::CmpGe { rm, .. } => {
-                let val = backtrack_register_value(db, check_addr, rm.0)?;
+            Instruction::CmpGe { rm, .. } => {
+                let val = backtrack_register_value(db, check_addr, rm.index())?;
                 return Some((val, val));
             }
 
             // CMP/GT Rm, Rn — Rm의 값을 역추적
-            InstructionKind::CmpGt { rm, .. } => {
-                let val = backtrack_register_value(db, check_addr, rm.0)?;
+            Instruction::CmpGt { rm, .. } => {
+                let val = backtrack_register_value(db, check_addr, rm.index())?;
                 return Some((val, val));
             }
 
             // CMP/HI Rm, Rn — 부호 없는 대소 비교
-            InstructionKind::CmpHi { rm, .. } => {
-                let val = backtrack_register_value(db, check_addr, rm.0)?;
+            Instruction::CmpHi { rm, .. } => {
+                let val = backtrack_register_value(db, check_addr, rm.index())?;
                 return Some((val, val));
             }
 
             // CMP/HS Rm, Rn — 부호 없는 이상 비교
-            InstructionKind::CmpHs { rm, .. } => {
-                let val = backtrack_register_value(db, check_addr, rm.0)?;
+            Instruction::CmpHs { rm, .. } => {
+                let val = backtrack_register_value(db, check_addr, rm.index())?;
                 return Some((val, val));
             }
 
             // DT Rn — Decrement and Test: 초기값이 반복 횟수
-            InstructionKind::Dt { rn } => {
-                let val = backtrack_register_value(db, check_addr, rn.0)?;
+            Instruction::Dt { rn } => {
+                let val = backtrack_register_value(db, check_addr, rn.index())?;
                 return Some((val, val));
             }
 
@@ -128,27 +131,32 @@ fn find_loop_bound(db: &AnalysisDb, backedge_addr: VAddr) -> Option<(u32, u32)> 
 /// MOV #imm 또는 MOV.L @(x,PC)로 설정된 값을 찾는다.
 /// 다른 명령어가 대상 레지스터를 덮어쓰면 탐색을 중단한다.
 fn backtrack_register_value(db: &AnalysisDb, from_addr: VAddr, reg_idx: u8) -> Option<u32> {
-    let target_reg = Reg(reg_idx);
+    let target_reg = Register::new(reg_idx)?;
 
     for offset in (2..=40u32).step_by(2) {
         let check_addr = from_addr.checked_sub(offset)?;
         let line = db.instructions.get(&check_addr)?;
 
-        match &line.instruction.kind {
+        let Some(instruction) = line.typed_instruction() else {
+            continue;
+        };
+        match instruction {
             // MOV #imm, Rn — 즉시값 로드
-            InstructionKind::MovImm { imm, rn } if *rn == target_reg => {
+            Instruction::MovImm { imm, rn } if *rn == target_reg => {
                 // 부호 확장된 i8 → u32 변환
                 return Some(*imm as i32 as u32);
             }
 
             // MOV.L @(disp,PC), Rn — 리터럴풀에서 로드
-            InstructionKind::MovLPcRel { rn, .. } if *rn == target_reg => {
+            Instruction::MovLPcRel { rn, .. } if *rn == target_reg => {
                 return line.literal_pool_value;
             }
 
             // 대상 레지스터를 덮어쓰는 다른 명령어 → 탐색 중단
             _ => {
-                if writes_register(&line.instruction.kind, target_reg) {
+                let written = sh4::written_general_registers(instruction, check_addr)
+                    .expect("aligned decoded SH-4 instruction must have static semantics");
+                if written.contains(&target_reg) {
                     return None;
                 }
             }
@@ -156,56 +164,6 @@ fn backtrack_register_value(db: &AnalysisDb, from_addr: VAddr, reg_idx: u8) -> O
     }
 
     None
-}
-
-/// 명령어가 지정 레지스터에 쓰는지 간이 확인.
-///
-/// 모든 케이스를 완벽히 커버하지는 않지만, 일반적인 패턴은 처리한다.
-fn writes_register(kind: &InstructionKind, reg: Reg) -> bool {
-    match kind {
-        // rn에 쓰는 주요 명령어들
-        InstructionKind::MovImm { rn, .. }
-        | InstructionKind::MovLPcRel { rn, .. }
-        | InstructionKind::MovWPcRel { rn, .. }
-        | InstructionKind::MovReg { rn, .. }
-        | InstructionKind::MovBLoad { rn, .. }
-        | InstructionKind::MovWLoad { rn, .. }
-        | InstructionKind::MovLLoad { rn, .. }
-        | InstructionKind::MovBLoadPostInc { rn, .. }
-        | InstructionKind::MovWLoadPostInc { rn, .. }
-        | InstructionKind::MovLLoadPostInc { rn, .. }
-        | InstructionKind::MovLDispLoad { rn, .. }
-        | InstructionKind::Add { rn, .. }
-        | InstructionKind::AddImm { rn, .. }
-        | InstructionKind::Sub { rn, .. }
-        | InstructionKind::Neg { rn, .. }
-        | InstructionKind::Negc { rn, .. }
-        | InstructionKind::Not { rn, .. }
-        | InstructionKind::And { rn, .. }
-        | InstructionKind::Or { rn, .. }
-        | InstructionKind::Xor { rn, .. }
-        | InstructionKind::ExtsB { rn, .. }
-        | InstructionKind::ExtsW { rn, .. }
-        | InstructionKind::ExtuB { rn, .. }
-        | InstructionKind::ExtuW { rn, .. }
-        | InstructionKind::Dt { rn }
-        | InstructionKind::MovT { rn }
-        | InstructionKind::Shll { rn }
-        | InstructionKind::Shlr { rn }
-        | InstructionKind::Shll2 { rn }
-        | InstructionKind::Shlr2 { rn }
-        | InstructionKind::Shll8 { rn }
-        | InstructionKind::Shlr8 { rn }
-        | InstructionKind::Shll16 { rn }
-        | InstructionKind::Shlr16 { rn } => *rn == reg,
-
-        // R0에 쓰는 명령어들
-        InstructionKind::MovBDispLoad { .. }
-        | InstructionKind::MovWDispLoad { .. }
-        | InstructionKind::Mova { .. } => reg == Reg::R0,
-
-        _ => false,
-    }
 }
 
 #[cfg(test)]

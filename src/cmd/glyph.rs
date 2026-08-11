@@ -6,7 +6,7 @@ use crate::pvr;
 
 /// 폰트 관련 PVR 파일 목록.
 const FONT_FILES: &[&str] = &[
-    "HIRA", "KATA", "KANJI", "NUMBER", "FONTDRAW", "FONTNAZO",
+    "HIRA", "KATA", "KANJI", "KANJI2", "NUMBER", "FONTDRAW", "FONTNAZO",
     "ED_FONT", "GLAY_FON", "FONT_1P2P_B", "MODE_KAN", "NAME",
 ];
 
@@ -20,7 +20,7 @@ struct GlyphGrid {
 fn glyph_grid_for(name: &str) -> GlyphGrid {
     match name {
         // 메인 텍스트 폰트 (512×256, 32×32 셀)
-        "HIRA" | "KATA" | "KANJI" => GlyphGrid { cell_w: 32, cell_h: 32 },
+        "HIRA" | "KATA" | "KANJI" | "KANJI2" => GlyphGrid { cell_w: 32, cell_h: 32 },
         // 나조뿌요 폰트 (512×512, 32×32 셀)
         "FONTNAZO" => GlyphGrid { cell_w: 32, cell_h: 32 },
         // UI 폰트 (256×256, 32×32 셀)

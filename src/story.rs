@@ -17,9 +17,14 @@ use crate::text::script::ScriptEntry;
 // 스토리 영역 상수
 // ---------------------------------------------------------------------------
 
-/// 스토리 대화 데이터 시작 오프셋 (1ST_READ.BIN 내).
-/// 라우팅 테이블+데이터 블록이 빈 영역으로 이동했으므로 원본 위치 사용.
-pub(crate) const STORY_START: usize = crate::routing::OLD_DATA_BLOCK_OFFSET + crate::routing::DATA_BLOCK_SIZE;
+/// 씬 데이터 배치 시작 오프셋 (1ST_READ.BIN 내).
+///
+/// 0x120B18~0x124D40 영역에는 씬/서브테이블에 속하지 않는 독립 데이터 테이블이
+/// 존재한다 (394개 코드가 직접 참조하는 에피소드 상태·포인터 배열).
+/// 이 영역을 보존하기 위해 씬 배치는 첫 번째 씬 데이터 시작점(0x124D40)부터 수행.
+///
+/// 참고: docs/44_story_region_independent_data.md
+pub(crate) const STORY_START: usize = 0x124D40;
 
 /// Master table 시작 오프셋. 이 앞까지가 대화+서브테이블 데이터 공간.
 const MASTER_TABLE_OFFSET: usize = 0x12F770;

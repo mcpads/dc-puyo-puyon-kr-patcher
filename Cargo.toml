@@ -15,6 +15,8 @@ crc32fast = "1"
 thiserror = "2"
 zip = "8.4.0"
 md5 = "0.8.0"
+sh4 = { git = "https://github.com/mcpads/retro-typed-isa.git", rev = "7afd6a33df7b91198f9bdd3bd1c992d1a211d5de" }
+typed-isa-core = { git = "https://github.com/mcpads/retro-typed-isa.git", rev = "7afd6a33df7b91198f9bdd3bd1c992d1a211d5de" }
 
 [dev-dependencies]
 tempfile = "3"

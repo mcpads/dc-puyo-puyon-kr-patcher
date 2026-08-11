@@ -5,6 +5,7 @@ fn create_valid_mode1_sector() -> Vec<u8> {
     let tables = EdcEccTables::new();
     let mut sector = vec![0u8; 2352];
     sector[..12].copy_from_slice(&crate::disc::sector::SYNC_PATTERN);
+    sector[0x0C..0x0F].copy_from_slice(&[0x00, 0x02, 0x00]); // FAD 150
     sector[0x0F] = 0x01; // Mode 1
     // user data에 테스트 패턴 쓰기
     for i in 0..2048 {
@@ -12,6 +13,44 @@ fn create_valid_mode1_sector() -> Vec<u8> {
     }
     tables.regenerate_sector(&mut sector).unwrap();
     sector
+}
+
+#[test]
+fn test_mode1_ecc_rejects_header_zeroed_convention() {
+    let tables = EdcEccTables::new();
+    let mut sector = create_valid_mode1_sector();
+    let address_and_mode = sector[0x0C..0x10].to_vec();
+
+    // Reproduce the old, non-standard convention: calculate P/Q after
+    // zeroing the Mode 1 address and mode bytes, then restore the header.
+    sector[0x0C..0x10].fill(0);
+    let mut p_parity = [0u8; 172];
+    tables.ecc_compute_block(
+        &sector[0x0C..0x0C + 86 * 24],
+        86,
+        24,
+        2,
+        86,
+        &mut p_parity,
+    );
+    sector[0x81C..0x81C + 172].copy_from_slice(&p_parity);
+
+    let mut q_parity = [0u8; 104];
+    tables.ecc_compute_block(
+        &sector[0x0C..0x0C + 52 * 43],
+        52,
+        43,
+        86,
+        88,
+        &mut q_parity,
+    );
+    sector[0x8C8..0x8C8 + 104].copy_from_slice(&q_parity);
+    sector[0x0C..0x10].copy_from_slice(&address_and_mode);
+
+    assert!(
+        !tables.verify_sector_ecc(&sector),
+        "Mode 1 헤더를 제외해 계산한 ECC를 거부해야 함"
+    );
 }
 
 #[test]

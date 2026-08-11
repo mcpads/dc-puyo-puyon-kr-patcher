@@ -334,3 +334,90 @@ fn test_tile_placement_avoids_purple() {
         );
     }
 }
+
+// ── CONTINUE 확장 테이블 안전성 테스트 ──
+
+fn make_continue_expansion_fixture() -> Vec<u8> {
+    let mut bin = vec![0xCC; (CONTINUE_DEF_OFF + 28).max(EXPANDED_TABLES_END)];
+    bin[EXPANDED_UV_OFF..EXPANDED_TABLES_END].fill(0);
+
+    for i in 0..JP_SPRITE_COUNT * 16 {
+        bin[JP_UV_OFF + i] = (i & 0xFF) as u8;
+    }
+    for i in 0..JP_SPRITE_COUNT * 4 {
+        bin[JP_ATTR_OFF + i] = (0x80 | (i & 0x7F)) as u8;
+    }
+
+    bin
+}
+
+#[test]
+fn test_continue_expansion_uses_padding_after_routing_data() {
+    let routing_end = crate::routing::NEW_DATA_BLOCK_OFFSET + crate::routing::DATA_BLOCK_SIZE;
+    assert_eq!(routing_end, 0x1B48EC);
+    assert!(EXPANDED_UV_OFF >= routing_end);
+    assert_eq!(EXPANDED_TABLES_END, 0x1B5298);
+    assert!(EXPANDED_TABLES_END <= 0x1B6260);
+}
+
+#[test]
+fn test_continue_expansion_preserves_original_converter_code() {
+    const ORIGINAL_CODE_START: usize = 0x0D1500;
+    const ORIGINAL_CODE_END: usize = 0x0D1C98;
+
+    let mut bin = make_continue_expansion_fixture();
+    bin[ORIGINAL_CODE_START..ORIGINAL_CODE_END].fill(0xA5);
+
+    expand_continue_sprites(&mut bin).unwrap();
+
+    assert!(
+        bin[ORIGINAL_CODE_START..ORIGINAL_CODE_END]
+            .iter()
+            .all(|&byte| byte == 0xA5),
+        "문자 변환 디스패처 코드가 변경됨"
+    );
+    assert_eq!(
+        &bin[EXPANDED_UV_OFF..EXPANDED_UV_OFF + JP_SPRITE_COUNT * 16],
+        &bin[JP_UV_OFF..JP_UV_OFF + JP_SPRITE_COUNT * 16]
+    );
+    assert_eq!(
+        u32::from_le_bytes(
+            bin[CONTINUE_DEF_OFF + 16..CONTINUE_DEF_OFF + 20]
+                .try_into()
+                .unwrap()
+        ),
+        KO_SPRITE_COUNT as u32
+    );
+    assert_eq!(
+        u32::from_le_bytes(
+            bin[CONTINUE_DEF_OFF + 20..CONTINUE_DEF_OFF + 24]
+                .try_into()
+                .unwrap()
+        ),
+        EXPANDED_UV_RAM
+    );
+    assert_eq!(
+        u32::from_le_bytes(
+            bin[CONTINUE_DEF_OFF + 24..CONTINUE_DEF_OFF + 28]
+                .try_into()
+                .unwrap()
+        ),
+        EXPANDED_ATTR_RAM
+    );
+
+    apply_outer_segment_patch(&mut bin, false).unwrap();
+    for i in 0..KO_EXTRA_SPRITES {
+        let off = TILE_PTR_OFF + (10 + i) * 4;
+        let actual = u32::from_le_bytes(bin[off..off + 4].try_into().unwrap());
+        assert_eq!(actual, ko_desc_ram(i), "KO tile_ptr[{i}] 범위 불일치");
+    }
+}
+
+#[test]
+fn test_continue_expansion_rejects_nonzero_target() {
+    let mut bin = make_continue_expansion_fixture();
+    bin[EXPANDED_DESC_OFF] = 1;
+
+    let error = expand_continue_sprites(&mut bin).unwrap_err();
+    assert!(error.to_string().contains("0 패딩이 아님"));
+}

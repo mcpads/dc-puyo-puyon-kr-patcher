@@ -1,4 +1,4 @@
-//! 라우팅 테이블 확장 — 글리프 슬롯 332→508 확장.
+//! 라우팅 테이블 확장 — 글리프 슬롯 332→448 확장.
 
 use anyhow::Result;
 use crate::font;
@@ -12,9 +12,8 @@ pub(crate) const ROUTING_ENTRY_SIZE: usize = 6;
 /// 원본 라우팅 테이블 엔트리 수.
 pub(crate) const ROUTING_ORIGINAL_COUNT: usize = 332;
 
-/// 확장 후 라우팅 테이블 엔트리 수 (원본 + KANJI ext + HIRA ext).
-pub(crate) const ROUTING_EXTENDED_COUNT: usize =
-    ROUTING_ORIGINAL_COUNT + font::KANJI_EXT_SLOTS + font::HIRA_EXT_SLOTS;
+/// 확장 후 라우팅 테이블 엔트리 수.
+pub(crate) const ROUTING_EXTENDED_COUNT: usize = font::ROUTED_GLYPH_COUNT;
 
 /// 데이터 블록 크기 (bytes).
 pub(crate) const DATA_BLOCK_SIZE: usize = 24;
@@ -24,18 +23,19 @@ pub(crate) const OLD_DATA_BLOCK_OFFSET: usize =
     ROUTING_TABLE_OFFSET + ROUTING_ORIGINAL_COUNT * ROUTING_ENTRY_SIZE;
 
 /// 재배치된 라우팅 테이블 파일 오프셋 (바이너리 내 빈 영역).
-/// 0x1B3E54..0x1B6260 (9,228 bytes 여유) 에 508×6+24 = 3,072 bytes 배치.
+/// 0x1B3E54..0x1B6260 (9,228 bytes 여유) 에 확장 라우팅 테이블 + 데이터 블록을 배치.
 pub(crate) const RELOCATED_ROUTING_OFFSET: usize = 0x1B3E54;
 
 /// 재배치된 데이터 블록 파일 오프셋.
 pub(crate) const NEW_DATA_BLOCK_OFFSET: usize =
     RELOCATED_ROUTING_OFFSET + ROUTING_EXTENDED_COUNT * ROUTING_ENTRY_SIZE;
 
-/// 라우팅 테이블 전체(508 엔트리)를 빈 영역으로 이동하고 확장 엔트리를 추가한다.
+/// 라우팅 테이블 전체를 빈 영역으로 이동하고 확장 엔트리를 추가한다.
 ///
-/// 원본 332개를 복사 후, 뒤에 176개 신규 엔트리 추가:
-/// - 332-459: KANJI ext (bank=2, KANJI 텍스처 rows 8-15)
-/// - 460-507: HIRA ext (bank=0, HIRA 텍스처 rows 5-7)
+/// 원본 332개를 복사 후, 뒤에 116개 신규 엔트리 추가:
+/// - 332-379: HIRA ext (bank=0, HIRA rows 5-7)
+/// - 380-427: KATA ext (bank=1, KATA rows 5-7)
+/// - 428-447: NUMBER ext (bank=3, NUMBER blank tail slots 44-63)
 ///
 /// 데이터 블록도 새 위치로 이동하고, 내부 라우팅 포인터를 갱신한다.
 pub(crate) fn write_routing_table(bin: &mut [u8]) -> Result<()> {
@@ -45,19 +45,24 @@ pub(crate) fn write_routing_table(bin: &mut [u8]) -> Result<()> {
     bin[RELOCATED_ROUTING_OFFSET..RELOCATED_ROUTING_OFFSET + orig_size]
         .copy_from_slice(&orig_data);
 
-    // 2. 확장 라우팅 엔트리 생성 (332-507)
+    // 2. 확장 라우팅 엔트리 생성 (332..ROUTING_EXTENDED_COUNT)
     let cell = 32u16;
     let cols = 16u16;
 
     for i in ROUTING_ORIGINAL_COUNT..ROUTING_EXTENDED_COUNT {
-        let (bank, x, y): (u16, u16, u16) = if i < font::HIRA_EXT_BASE as usize {
-            // KANJI ext (332-459): bank=2, rows 8-15
-            let local = (i - font::KANJI_EXT_BASE as usize) as u16;
-            (2, (local % cols) * cell, (local / cols + 8) * cell)
-        } else {
-            // HIRA ext (460-507): bank=0, rows 5-7
+        let (bank, x, y): (u16, u16, u16) = if i < font::KATA_EXT_BASE as usize {
+            // HIRA ext (332-379): bank=0, rows 5-7
             let local = (i - font::HIRA_EXT_BASE as usize) as u16;
             (0, (local % cols) * cell, (local / cols + 5) * cell)
+        } else if i < font::NUMBER_EXT_BASE as usize {
+            // KATA ext (380-427): bank=1, rows 5-7
+            let local = (i - font::KATA_EXT_BASE as usize) as u16;
+            (1, (local % cols) * cell, (local / cols + 5) * cell)
+        } else {
+            // NUMBER ext (428-447): bank=3, blank tail slots 44-63
+            let local = i - font::NUMBER_EXT_BASE as usize;
+            let slot = font::NUMBER_EXT_PHYSICAL_SLOTS[local] as u16;
+            (3, (slot % 8) * cell, (slot / 8) * cell)
         };
 
         let offset = RELOCATED_ROUTING_OFFSET + i * ROUTING_ENTRY_SIZE;

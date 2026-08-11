@@ -72,9 +72,9 @@ fn classify_region(space: &AddressSpace, start: u32, size: usize) -> RegionType 
     if !pc.is_multiple_of(2) { pc += 1; }
     while pc + 1 < end {
         if let Some(opcode) = space.read_u16_le(pc) {
-            let inst = sh4::decode(opcode);
+            let inst = sh4::classify_game_word(opcode);
             total += 1;
-            if !matches!(inst.kind, sh4::InstructionKind::Unknown { .. }) {
+            if matches!(inst, sh4::DecodedWord::Instruction(_)) {
                 valid += 1;
             }
         }

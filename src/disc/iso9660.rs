@@ -568,6 +568,75 @@ impl Default for Iso9660Builder {
 }
 
 // ---------------------------------------------------------------------------
+// generate_root_directory — ISO 재빌드용 디렉토리 생성
+// ---------------------------------------------------------------------------
+
+/// 파일 목록으로부터 ISO9660 루트 디렉토리 데이터를 생성한다.
+///
+/// - `files`: (파일명, LBA, 크기) 리스트. **알파벳순 정렬** 필수.
+///   파일명에 `;1` 서픽스가 없으면 자동 추가.
+/// - `root_dir_lba`: 루트 디렉토리 자체의 LBA (`.`/`..` 엔트리에 사용).
+/// - `root_dir_size`: 루트 디렉토리 할당 크기 (바이트). 초과 시 에러.
+///
+/// 반환: `root_dir_size` 크기의 바이트 벡터 (0x00 패딩).
+pub(crate) fn generate_root_directory(
+    files: &[(String, u32, u32)],  // (name, lba, size)
+    root_dir_lba: u32,
+    root_dir_size: u32,
+) -> Result<Vec<u8>, DiscError> {
+    let total = root_dir_size as usize;
+    let mut buf = vec![0u8; total];
+    let mut offset = 0usize;
+
+    // "." 엔트리
+    let dot_rec = Iso9660Builder::make_dir_record(root_dir_lba, root_dir_size, true, &[0x00]);
+    if offset + dot_rec.len() > total {
+        return Err(DiscError::IsoParse("루트 디렉토리 크기 초과 (. 엔트리)".into()));
+    }
+    buf[offset..offset + dot_rec.len()].copy_from_slice(&dot_rec);
+    offset += dot_rec.len();
+
+    // ".." 엔트리 (루트의 부모는 자기 자신)
+    let dotdot_rec = Iso9660Builder::make_dir_record(root_dir_lba, root_dir_size, true, &[0x01]);
+    if offset + dotdot_rec.len() > total {
+        return Err(DiscError::IsoParse("루트 디렉토리 크기 초과 (.. 엔트리)".into()));
+    }
+    buf[offset..offset + dotdot_rec.len()].copy_from_slice(&dotdot_rec);
+    offset += dotdot_rec.len();
+
+    // 파일 엔트리
+    for (name, lba, size) in files {
+        let name_with_ver = if name.contains(';') {
+            name.to_uppercase()
+        } else {
+            format!("{};1", name.to_uppercase())
+        };
+        let name_bytes = name_with_ver.as_bytes();
+        let rec = Iso9660Builder::make_dir_record(*lba, *size, false, name_bytes);
+
+        // 섹터 경계 확인 — 레코드가 섹터를 넘으면 0x00 패딩 후 다음 섹터로
+        let sector_pos = offset % USER_DATA_SIZE;
+        let remaining = USER_DATA_SIZE - sector_pos;
+        if rec.len() > remaining {
+            // 현재 섹터 나머지는 이미 0으로 채워져 있음
+            offset += remaining;
+        }
+
+        if offset + rec.len() > total {
+            return Err(DiscError::IsoParse(format!(
+                "루트 디렉토리 크기 초과: {} (offset {} + rec {} > {})",
+                name, offset, rec.len(), total
+            )));
+        }
+
+        buf[offset..offset + rec.len()].copy_from_slice(&rec);
+        offset += rec.len();
+    }
+
+    Ok(buf)
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 

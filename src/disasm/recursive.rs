@@ -9,7 +9,7 @@ use std::collections::{HashSet, VecDeque};
 use super::address::{AddressSpace, VAddr};
 use super::analysis::{AnalysisDb, XRef, XRefKind};
 use super::linear::DisasmLine;
-use crate::sh4::{self, FlowKind, InstructionKind, Reg};
+use crate::sh4::{self, DecodedWord, FlowKind, Instruction, Register};
 
 pub struct RecursiveDisassembler<'a> {
     space: &'a AddressSpace,
@@ -81,12 +81,22 @@ impl<'a> RecursiveDisassembler<'a> {
 
             // SH-4: 옵코드를 리틀엔디언으로 읽기
             let Some(opcode) = self.space.read_u16_le(pc) else { break; };
-            let inst = sh4::decode(opcode);
+            let decoded = sh4::classify_game_word(opcode);
 
             self.db.mark_code(pc);
 
-            let branch_target = inst.branch_target(pc);
-            let literal_pool_addr = inst.literal_pool_addr(pc);
+            let (flow, branch_target, literal_pool_addr) = match decoded {
+                DecodedWord::Instruction(instruction) => {
+                    let analysis = sh4::analyze_game_instruction(&instruction, pc)
+                        .expect("aligned decoded SH-4 instruction must have static semantics");
+                    (
+                        analysis.flow,
+                        analysis.branch_target,
+                        analysis.literal_pool_address,
+                    )
+                }
+                DecodedWord::Unknown { .. } => (FlowKind::Normal, None, None),
+            };
             // 리터럴풀 값도 리틀엔디언으로 읽기
             let literal_pool_value = literal_pool_addr.and_then(|a| self.space.read_u32_le(a));
 
@@ -105,12 +115,12 @@ impl<'a> RecursiveDisassembler<'a> {
 
             let line = DisasmLine {
                 addr: pc, opcode,
-                instruction: inst.clone(),
+                instruction: decoded,
                 branch_target, literal_pool_addr, literal_pool_value,
             };
             self.db.instructions.insert(pc, line);
 
-            match inst.flow {
+            match flow {
                 FlowKind::Normal => { pc += 2; continue; }
 
                 FlowKind::ConditionalBranch => {
@@ -138,7 +148,7 @@ impl<'a> RecursiveDisassembler<'a> {
                         self.db.add_xref(XRef { from: pc, to: target, kind: XRefKind::Branch });
                         self.enqueue(target);
                     }
-                    if let InstructionKind::Jmp { rm } = inst.kind
+                    if let DecodedWord::Instruction(Instruction::Jmp { rm }) = decoded
                         && let Some(target) = self.resolve_register_target(pc, rm) {
                             self.db.add_xref(XRef { from: pc, to: target, kind: XRefKind::Branch });
                             self.enqueue(target);
@@ -153,7 +163,7 @@ impl<'a> RecursiveDisassembler<'a> {
                         self.db.add_xref(XRef { from: pc, to: target, kind: XRefKind::Call });
                         self.enqueue(target);
                     }
-                    if let InstructionKind::Jsr { rm } = inst.kind
+                    if let DecodedWord::Instruction(Instruction::Jsr { rm }) = decoded
                         && let Some(target) = self.resolve_register_target(pc, rm) {
                             self.db.mark_function(target, None);
                             self.db.add_xref(XRef { from: pc, to: target, kind: XRefKind::Call });
@@ -177,10 +187,18 @@ impl<'a> RecursiveDisassembler<'a> {
         self.visited.insert(delay_pc);
 
         if let Some(opcode) = self.space.read_u16_le(delay_pc) {
-            let inst = sh4::decode(opcode);
+            let decoded = sh4::classify_game_word(opcode);
             self.db.mark_code(delay_pc);
 
-            let literal_pool_addr = inst.literal_pool_addr(delay_pc);
+            let literal_pool_addr = match decoded {
+                DecodedWord::Instruction(instruction) => sh4::analyze_game_instruction(
+                    &instruction,
+                    delay_pc,
+                )
+                .expect("aligned decoded SH-4 instruction must have static semantics")
+                .literal_pool_address,
+                DecodedWord::Unknown { .. } => None,
+            };
             let literal_pool_value = literal_pool_addr.and_then(|a| self.space.read_u32_le(a));
 
             if let Some(pool_addr) = literal_pool_addr
@@ -192,23 +210,28 @@ impl<'a> RecursiveDisassembler<'a> {
                 }
 
             let line = DisasmLine {
-                addr: delay_pc, opcode, instruction: inst,
+                addr: delay_pc, opcode, instruction: decoded,
                 branch_target: None, literal_pool_addr, literal_pool_value,
             };
             self.db.instructions.insert(delay_pc, line);
         }
     }
 
-    fn resolve_register_target(&self, jsr_pc: VAddr, target_reg: Reg) -> Option<VAddr> {
+    fn resolve_register_target(&self, jsr_pc: VAddr, target_reg: Register) -> Option<VAddr> {
         for offset in (2..=40).step_by(2) {
             let check_addr = jsr_pc.checked_sub(offset)?;
             if let Some(line) = self.db.instructions.get(&check_addr) {
-                match &line.instruction.kind {
-                    InstructionKind::MovLPcRel { rn, .. } if *rn == target_reg => {
+                let Some(instruction) = line.typed_instruction() else {
+                    continue;
+                };
+                match instruction {
+                    Instruction::MovLPcRel { rn, .. } if *rn == target_reg => {
                         return line.literal_pool_value;
                     }
                     _ => {
-                        if instruction_writes_reg(&line.instruction.kind, target_reg) {
+                        let written = sh4::written_general_registers(instruction, check_addr)
+                            .expect("aligned decoded SH-4 instruction must have static semantics");
+                        if written.contains(&target_reg) {
                             return None;
                         }
                     }
@@ -232,87 +255,6 @@ impl<'a> RecursiveDisassembler<'a> {
 fn is_plausible_code_addr(addr: VAddr) -> bool {
     let phys = addr & 0x1FFF_FFFF;
     (0x0C00_0000..0x0D00_0000).contains(&phys) && addr.is_multiple_of(2)
-}
-
-/// 명령어가 지정 레지스터에 쓰는지 확인.
-fn instruction_writes_reg(kind: &InstructionKind, reg: Reg) -> bool {
-    match kind {
-        InstructionKind::MovImm { rn, .. }
-        | InstructionKind::MovWPcRel { rn, .. }
-        | InstructionKind::MovLPcRel { rn, .. }
-        | InstructionKind::MovReg { rn, .. }
-        | InstructionKind::MovBLoad { rn, .. }
-        | InstructionKind::MovWLoad { rn, .. }
-        | InstructionKind::MovLLoad { rn, .. }
-        | InstructionKind::MovBLoadPostInc { rn, .. }
-        | InstructionKind::MovWLoadPostInc { rn, .. }
-        | InstructionKind::MovLLoadPostInc { rn, .. }
-        | InstructionKind::MovBR0LoadIndexed { rn, .. }
-        | InstructionKind::MovWR0LoadIndexed { rn, .. }
-        | InstructionKind::MovLR0LoadIndexed { rn, .. }
-        | InstructionKind::MovLDispLoad { rn, .. }
-        | InstructionKind::Add { rn, .. }
-        | InstructionKind::AddImm { rn, .. }
-        | InstructionKind::Addc { rn, .. }
-        | InstructionKind::Addv { rn, .. }
-        | InstructionKind::Sub { rn, .. }
-        | InstructionKind::Subc { rn, .. }
-        | InstructionKind::Subv { rn, .. }
-        | InstructionKind::Neg { rn, .. }
-        | InstructionKind::Negc { rn, .. }
-        | InstructionKind::Not { rn, .. }
-        | InstructionKind::And { rn, .. }
-        | InstructionKind::Or { rn, .. }
-        | InstructionKind::Xor { rn, .. }
-        | InstructionKind::Xtrct { rn, .. }
-        | InstructionKind::Div1 { rn, .. }
-        | InstructionKind::ExtsB { rn, .. }
-        | InstructionKind::ExtsW { rn, .. }
-        | InstructionKind::ExtuB { rn, .. }
-        | InstructionKind::ExtuW { rn, .. }
-        | InstructionKind::SwapB { rn, .. }
-        | InstructionKind::SwapW { rn, .. }
-        | InstructionKind::Dt { rn }
-        | InstructionKind::MovT { rn }
-        | InstructionKind::Shll { rn }
-        | InstructionKind::Shlr { rn }
-        | InstructionKind::Shal { rn }
-        | InstructionKind::Shar { rn }
-        | InstructionKind::Shll2 { rn }
-        | InstructionKind::Shlr2 { rn }
-        | InstructionKind::Shll8 { rn }
-        | InstructionKind::Shlr8 { rn }
-        | InstructionKind::Shll16 { rn }
-        | InstructionKind::Shlr16 { rn }
-        | InstructionKind::Rotl { rn }
-        | InstructionKind::Rotr { rn }
-        | InstructionKind::Rotcl { rn }
-        | InstructionKind::Rotcr { rn }
-        | InstructionKind::Shad { rn, .. }
-        | InstructionKind::Shld { rn, .. }
-        | InstructionKind::StcGbr { rn }
-        | InstructionKind::StcVbr { rn }
-        | InstructionKind::StcSr { rn }
-        | InstructionKind::StcSsr { rn }
-        | InstructionKind::StcSpc { rn }
-        | InstructionKind::StcDbr { rn }
-        | InstructionKind::StcRnBank { rn, .. }
-        | InstructionKind::StsMach { rn }
-        | InstructionKind::StsMacl { rn }
-        | InstructionKind::StsPr { rn }
-        | InstructionKind::StsFpscr { rn }
-        | InstructionKind::StsFpul { rn } => *rn == reg,
-
-        InstructionKind::MovBDispLoad { .. }
-        | InstructionKind::MovWDispLoad { .. }
-        | InstructionKind::Mova { .. }
-        | InstructionKind::MovBGbr { store: false, .. }
-        | InstructionKind::MovWGbr { store: false, .. }
-        | InstructionKind::MovLGbr { store: false, .. } => reg == Reg::R0,
-
-        // FPU 명령어는 GP 레지스터를 쓰지 않음
-        _ => false,
-    }
 }
 
 #[cfg(test)]

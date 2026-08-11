@@ -435,8 +435,8 @@ pub fn collect_ko_chars(translations_dir: &Path) -> Result<Vec<char>> {
 
 // ─── SH-4 코드 케이브 (퍼즐 렌더러 S7 대체) ─────────────────────────
 
-use crate::sh4::asm::Assembler;
-use crate::sh4::instruction::{InstructionKind, Reg};
+use crate::sh4::ProgramAssembler;
+use crate::sh4::{Instruction, Register};
 
 /// 퍼즐 렌더러(sub_8C078260) S7 대체 코드 케이브 생성.
 ///
@@ -461,24 +461,24 @@ pub fn generate_hook_code(
     cells_addr: u32,
     s8_return_addr: u32,
 ) -> Result<Vec<u8>> {
-    use InstructionKind::*;
+    use Instruction::*;
 
-    let r0 = Reg(0);
-    let r1 = Reg(1);
-    let r2 = Reg(2);
-    let r3 = Reg(3);
-    let r4 = Reg(4);
-    let r5 = Reg(5);
-    let r6 = Reg(6);
-    let r7 = Reg(7);
-    let r9 = Reg(9);
-    let r10 = Reg(10);
-    let r11 = Reg(11);
-    let r12 = Reg(12);
-    let r14 = Reg(14);
-    let r15 = Reg(15);
+    let r0 = Register::R0;
+    let r1 = Register::R1;
+    let r2 = Register::R2;
+    let r3 = Register::R3;
+    let r4 = Register::R4;
+    let r5 = Register::R5;
+    let r6 = Register::R6;
+    let r7 = Register::R7;
+    let r9 = Register::R9;
+    let r10 = Register::R10;
+    let r11 = Register::R11;
+    let r12 = Register::R12;
+    let r14 = Register::R14;
+    let r15 = Register::R15;
 
-    let mut a = Assembler::new(cave_addr);
+    let mut a = ProgramAssembler::new(cave_addr);
 
     // ═══ 1. idx = R12*3 + (mode-1) ═══
     a.emit(MovReg { rm: r12, rn: r0 });        // R0 = tier
@@ -492,7 +492,7 @@ pub fn generate_hook_code(
     a.emit(MovReg { rm: r0, rn: r1 });         // R1 = idx
     a.emit(Shll { rn: r1 });                   // R1 = idx*2
     a.emit(Shll2 { rn: r1 });                  // R1 = idx*8
-    a.mov_l_pool(table_addr, r2);              // R2 = table_addr
+    a.load_long_literal(table_addr, r2);              // R2 = table_addr
     a.emit(Add { rm: r1, rn: r2 });            // R2 = &entry[idx]
 
     // 엔트리 필드 읽기 (line2 + line3 모두)
@@ -545,7 +545,7 @@ pub fn generate_hook_code(
     // R0 = R7(tens) * 4
     a.emit(MovReg { rm: r7, rn: r0 });         // R0 = tens
     a.emit(Shll2 { rn: r0 });                  // R0 = tens*4
-    a.mov_w_pool(0x0D2C, r2);                  // R2 = 0x0D2C (offset)
+    a.load_word_literal(0x0D2C, r2);                  // R2 = 0x0D2C (offset)
     a.emit(ExtsW { rm: r2, rn: r2 });          // sign-extend (0x0D2C=3372, fits i16)
     a.emit(Add { rm: r15, rn: r2 });           // R2 = SP + 0x0D2C = C_array base
     a.emit(Add { rm: r2, rn: r0 });            // R0 = &C_array[tens]
@@ -568,7 +568,7 @@ pub fn generate_hook_code(
     // R1 = puzzle_value (0-9)
     a.emit(MovReg { rm: r1, rn: r0 });         // R0 = digit
     a.emit(Shll2 { rn: r0 });                  // R0 = digit*4
-    a.mov_w_pool(0x0D2C, r2);                  // R2 = 0x0D2C
+    a.load_word_literal(0x0D2C, r2);                  // R2 = 0x0D2C
     a.emit(ExtsW { rm: r2, rn: r2 });
     a.emit(Add { rm: r15, rn: r2 });           // R2 = C_array base
     a.emit(Add { rm: r2, rn: r0 });            // R0 = &C_array[digit]
@@ -584,7 +584,7 @@ pub fn generate_hook_code(
     // R14 = render buffer base
     // 대상 시작: R14 + R5*4
 
-    a.mov_l_pool(cells_addr, r2);              // R2 = cells_addr base
+    a.load_long_literal(cells_addr, r2);              // R2 = cells_addr base
     a.emit(ExtsW { rm: r3, rn: r3 });          // R3 sign-extend (line2_offset, ≤ ~600)
     a.emit(Add { rm: r3, rn: r2 });            // R2 = &cell_data[line2_offset]
 
@@ -618,7 +618,7 @@ pub fn generate_hook_code(
     // R6 = line3_len, R11 = line3_offset (loaded in section 2)
     // R7 = condition cell count (byte offset into R14 = R7*4, already in R7_bytes below)
 
-    a.mov_l_pool(cells_addr, r2);              // R2 = cells_addr base
+    a.load_long_literal(cells_addr, r2);              // R2 = cells_addr base
     a.emit(ExtsW { rm: r11, rn: r11 });        // sign-extend line3_offset
     a.emit(Add { rm: r11, rn: r2 });           // R2 = &cell_data[line3_offset]
 
@@ -693,11 +693,11 @@ pub fn generate_hook_code(
     // R7 = condition cells, R11 = dialogue cells
     // S8 첫 명령: ADD R7, R11 → total = R7 + R11
     // S8이 total 셀을 한 패스로 렌더
-    a.mov_l_pool(s8_return_addr, r0);
+    a.load_long_literal(s8_return_addr, r0);
     a.emit(Jmp { rm: r0 });
     a.nop();                                    // delay slot
 
-    a.finalize()
+    a.finish()
         .context("퍼즐 훅 코드 케이브 어셈블 실패")
 }
 

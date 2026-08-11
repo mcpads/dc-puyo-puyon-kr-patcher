@@ -1,11 +1,11 @@
-//! 디스크 I/O 유틸리티 — 파일 교체, ISO 디렉토리 패치, EDC/ECC 재생성, 출력 저장.
+//! 디스크 I/O 유틸리티 — ISO 재빌드, EDC/ECC 재생성, 출력 저장.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::disc::{self, DiscImage};
+use crate::disc::{self, DiscImage, Iso9660};
 
 /// 폰트 파일 로드 헬퍼.
 pub(crate) fn load_font(path: &str) -> Result<fontdue::Font> {
@@ -28,114 +28,205 @@ pub(crate) fn sectors_for_size(size: usize) -> usize {
     size.div_ceil(disc::sector::USER_DATA_SIZE)
 }
 
-/// 디스크 파일 교체 (인플레이스 또는 재배치).
+/// PVD volume_space_size 갱신.
 ///
-/// 새 데이터가 원본 섹터 수 이하이면 인플레이스, 초과이면
-/// next_free_lba 위치로 재배치하고 ISO 디렉토리를 갱신한다.
-pub(crate) fn replace_disc_file(
+/// 파일 재배치로 트랙이 확장되면 PVD의 volume_space_size가
+/// 실제 볼륨 크기와 어긋난다. GDEMU 등 ODE 장치는 이 값으로
+/// 읽기 범위를 제한하므로, 트랙 확장 후 반드시 갱신해야 한다.
+pub(crate) fn update_pvd_volume_size(
     data_tracks: &mut [(u32, DiscImage)],
-    patched_root_dir: &mut [u8],
-    filename: &str,
-    old_lba: u32,
-    old_size: u32,
-    new_data: &[u8],
-    next_free_lba: &mut u32,
+    main_idx: usize,
 ) -> Result<()> {
-    let old_sectors = sectors_for_size(old_size as usize);
-    let new_sectors = sectors_for_size(new_data.len());
+    // 전체 데이터 트랙의 최대 끝 LBA 계산
+    let max_end_lba = data_tracks.iter()
+        .map(|(lba_start, disc)| *lba_start as usize + disc.sector_count())
+        .max()
+        .context("데이터 트랙이 없습니다")?;
 
-    if new_sectors <= old_sectors {
-        // 원본 공간에 들어감 — 인플레이스 교체
-        let track_idx = find_track_for_lba(data_tracks, old_lba)
-            .with_context(|| format!("{} 이 위치한 트랙을 찾을 수 없습니다", filename))?;
+    // 볼륨 시작 = 메인 데이터 트랙 (ISO9660 PVD가 위치한 트랙)
+    // Track01(IP.BIN)은 LD 영역이므로 볼륨에 포함하지 않음
+    let volume_start_lba = data_tracks[main_idx].0 as usize;
+
+    let new_volume_size = (max_end_lba - volume_start_lba) as u32;
+
+    // PVD 섹터 16 읽기
+    let pvd_data = data_tracks[main_idx].1
+        .read_user_data(16)
+        .context("PVD 섹터 읽기 실패")?;
+
+    let old_volume_size = u32::from_le_bytes(
+        pvd_data[0x50..0x54].try_into().context("PVD volume_space_size 읽기 실패")?
+    );
+
+    if new_volume_size != old_volume_size {
+        // both-endian u32 갱신 (offset 0x50)
+        let mut patch = [0u8; 8];
+        patch[0..4].copy_from_slice(&new_volume_size.to_le_bytes());
+        patch[4..8].copy_from_slice(&new_volume_size.to_be_bytes());
+
         #[allow(deprecated)]
-        data_tracks[track_idx].1.write_file_at(old_lba, new_data)?;
-        patch_directory_entry(patched_root_dir, filename, new_data.len() as u32, None)?;
-        println!("  {} — {} → {} bytes ({}/{} 섹터, 인플레이스)",
-            filename, old_size, new_data.len(), new_sectors, old_sectors);
-    } else {
-        // 원본 공간 초과 — 디스크 끝 빈 공간으로 재배치
-        let free_lba = *next_free_lba;
-        *next_free_lba += new_sectors as u32;
-        let reloc_track_idx = find_track_for_lba(data_tracks, free_lba)
-            .with_context(|| format!("{} 재배치 LBA {}가 트랙에 없음", filename, free_lba))?;
-
-        // 트랙 공간 부족 시 자동 확장
-        let track = &mut data_tracks[reloc_track_idx].1;
-        let needed_end = (free_lba as usize - track.lba_offset()) + new_sectors;
-        if needed_end > track.sector_count() {
-            let extend = needed_end - track.sector_count() + 16; // 여유 16섹터
-            println!("    트랙 {} 확장: +{} 섹터", reloc_track_idx, extend);
-            track.extend_sectors(extend)
-                .with_context(|| format!("트랙 확장 실패 ({})", filename))?;
+        {
+            // PVD는 섹터 16의 user data에 위치, offset 0x50에 8바이트 패치
+            let mut pvd_buf = pvd_data.to_vec();
+            pvd_buf[0x50..0x58].copy_from_slice(&patch);
+            data_tracks[main_idx].1.write_user_data_at(16, &pvd_buf)?;
         }
 
-        #[allow(deprecated)]
-        data_tracks[reloc_track_idx].1.write_file_at(free_lba, new_data)?;
-        patch_directory_entry(patched_root_dir, filename, new_data.len() as u32, Some(free_lba))?;
-        println!("  {} — {} → {} bytes ({}/{} 섹터, 재배치 LBA {}→{})",
-            filename, old_size, new_data.len(), new_sectors, old_sectors, old_lba, free_lba);
+        println!("  PVD volume_space_size 갱신: {} → {} 섹터 (+{})",
+            old_volume_size, new_volume_size, new_volume_size - old_volume_size);
     }
+
     Ok(())
 }
 
-/// ISO 디렉토리 데이터에서 파일명에 해당하는 디렉토리 레코드의 바이트 오프셋을 찾는다.
-pub(crate) fn find_directory_entry_offset(dir_data: &[u8], filename: &str) -> Result<usize> {
-    let target = filename.to_uppercase();
-    let target_with_ver = format!("{};1", target);
-    let mut offset = 0usize;
-
-    while offset < dir_data.len() {
-        let record_len = dir_data[offset] as usize;
-        if record_len == 0 {
-            // 다음 섹터 경계로 이동
-            let next = (offset / disc::sector::USER_DATA_SIZE + 1) * disc::sector::USER_DATA_SIZE;
-            if next >= dir_data.len() {
-                break;
-            }
-            offset = next;
-            continue;
-        }
-        if offset + record_len > dir_data.len() {
-            break;
-        }
-
-        let name_len = dir_data[offset + 32] as usize;
-        if name_len > 1 && offset + 33 + name_len <= dir_data.len() {
-            let name_bytes = &dir_data[offset + 33..offset + 33 + name_len];
-            let name = String::from_utf8_lossy(name_bytes).to_uppercase();
-            if name == target || name == target_with_ver {
-                return Ok(offset);
-            }
-        }
-
-        offset += record_len;
-    }
-
-    anyhow::bail!("디렉토리에서 '{}' 을 찾을 수 없습니다", filename);
-}
-
-/// ISO 디렉토리 데이터에서 파일명에 해당하는 엔트리의 LBA(선택) + size 필드를 패치.
-/// `new_lba`가 Some이면 LBA도 함께 업데이트한다 (파일 재배치 시).
-pub(crate) fn patch_directory_entry(
-    dir_data: &mut [u8],
-    filename: &str,
-    new_size: u32,
-    new_lba: Option<u32>,
+/// ISO 전체 재빌드 — replacements에 수집된 파일을 연속 배치 + 디렉토리 재생성.
+///
+/// 알고리즘:
+/// 1. 원본 ISO9660에서 전체 파일 목록 파싱
+/// 2. 각 파일: replacements에 있으면 새 데이터, 없으면 원본에서 extract_file()
+/// 3. 원본 LBA순 정렬 (1ST_READ.BIN은 마지막 배치)
+/// 4. track27에 빈틈없이 연속 기록
+/// 5. 디렉토리 재생성 (22섹터, 알파벳순)
+/// 6. track03에 디렉토리 기록
+/// 7. PVD volume_space_size 갱신
+pub(crate) fn rebuild_iso(
+    data_tracks: &mut [(u32, DiscImage)],
+    iso: &Iso9660,
+    main_idx: usize,
+    replacements: &HashMap<String, Vec<u8>>,
 ) -> Result<()> {
-    let offset = find_directory_entry_offset(dir_data, filename)?;
+    let root_dir_lba = iso.pvd.root_directory_lba;
+    let root_dir_size = iso.pvd.root_directory_size;
 
-    if let Some(lba) = new_lba {
-        // LBA 필드: both-endian u32 at record offset 2
-        let lba_offset = offset + 2;
-        dir_data[lba_offset..lba_offset + 4].copy_from_slice(&lba.to_le_bytes());
-        dir_data[lba_offset + 4..lba_offset + 8].copy_from_slice(&lba.to_be_bytes());
+    // 1. 원본 파일 목록 파싱 (. / .. 제외)
+    let main_disc = &data_tracks[main_idx].1;
+    let entries = iso.list_root(main_disc)
+        .map_err(|e| anyhow::anyhow!("루트 디렉토리 파싱 실패: {}", e))?;
+
+    let file_entries: Vec<_> = entries.iter()
+        .filter(|e| !e.is_directory && e.name != "." && e.name != "..")
+        .collect();
+    println!("  파일 목록: {}개 (교체 대상: {}개)", file_entries.len(), replacements.len());
+
+    // 2. 각 파일의 데이터 수집 + 원본 LBA 보존
+    struct FileData {
+        name: String,
+        data: Vec<u8>,
+        original_lba: u32,
+    }
+    let mut files: Vec<FileData> = Vec::with_capacity(file_entries.len() + replacements.len());
+    let mut seen_names: HashSet<String> = HashSet::new();
+    for entry in &file_entries {
+        let upper_name = entry.name.to_uppercase();
+        seen_names.insert(upper_name.clone());
+        let data = if let Some(replacement) = replacements.get(&upper_name) {
+            replacement.clone()
+        } else {
+            // 원본에서 추출
+            let track_idx = find_track_for_lba(data_tracks, entry.lba)
+                .with_context(|| format!("{} 원본 트랙 찾기 실패 (LBA {})", upper_name, entry.lba))?;
+            data_tracks[track_idx].1.extract_file(entry.lba, entry.size)?
+        };
+        files.push(FileData {
+            name: upper_name,
+            data,
+            original_lba: entry.lba,
+        });
     }
 
-    // size 필드: both-endian u32 at record offset 10
-    let size_offset = offset + 10;
-    dir_data[size_offset..size_offset + 4].copy_from_slice(&new_size.to_le_bytes());
-    dir_data[size_offset + 4..size_offset + 8].copy_from_slice(&new_size.to_be_bytes());
+    let mut added_files = 0usize;
+    for (name, replacement) in replacements {
+        let upper_name = name.to_uppercase();
+        if seen_names.insert(upper_name.clone()) {
+            files.push(FileData {
+                name: upper_name,
+                data: replacement.clone(),
+                original_lba: u32::MAX - 1,
+            });
+            added_files += 1;
+        }
+    }
+    if added_files > 0 {
+        println!("  신규 파일 추가: {}개", added_files);
+    }
+
+    // 3. 원본 LBA순 정렬, 1ST_READ.BIN은 마지막
+    files.sort_by(|a, b| {
+        let a_is_1st = a.name == "1ST_READ.BIN";
+        let b_is_1st = b.name == "1ST_READ.BIN";
+        match (a_is_1st, b_is_1st) {
+            (true, false) => std::cmp::Ordering::Greater,
+            (false, true) => std::cmp::Ordering::Less,
+            _ => a.original_lba.cmp(&b.original_lba),
+        }
+    });
+
+    // 4. track27에 연속 배치
+    // track27 = data_tracks에서 마지막 데이터 트랙 (LBA가 가장 큰 것)
+    let last_track_idx = data_tracks.iter()
+        .enumerate()
+        .max_by_key(|(_, (lba, _))| *lba)
+        .map(|(idx, _)| idx)
+        .context("데이터 트랙이 없습니다")?;
+
+    let track27_start_lba = data_tracks[last_track_idx].0;
+    let mut current_lba = track27_start_lba;
+
+    // 배치 계획: (파일명, 할당 LBA, 데이터 크기)
+    let mut placements: Vec<(String, u32, u32)> = Vec::with_capacity(files.len());
+
+    for file in &files {
+        let file_lba = current_lba;
+        let file_sectors = sectors_for_size(file.data.len()) as u32;
+        placements.push((file.name.clone(), file_lba, file.data.len() as u32));
+        current_lba += file_sectors;
+    }
+
+    let total_sectors_needed = (current_lba - track27_start_lba) as usize;
+    println!("  track27 배치: {} 섹터 필요 (LBA {}~{})",
+        total_sectors_needed, track27_start_lba, current_lba);
+
+    // 트랙 확장 (필요 시)
+    {
+        let track = &mut data_tracks[last_track_idx].1;
+        let current_sectors = track.sector_count();
+        if total_sectors_needed > current_sectors {
+            let extend = total_sectors_needed - current_sectors + 16; // 여유 16섹터
+            println!("  track27 확장: +{} 섹터 ({} → {})",
+                extend, current_sectors, current_sectors + extend);
+            track.extend_sectors(extend)
+                .context("track27 확장 실패")?;
+        }
+    }
+
+    // 파일 데이터 기록
+    for (i, file) in files.iter().enumerate() {
+        let (_, file_lba, _) = &placements[i];
+        #[allow(deprecated)]
+        data_tracks[last_track_idx].1
+            .write_file_at(*file_lba, &file.data)?;
+    }
+    println!("  파일 데이터 기록 완료 ({}개)", files.len());
+
+    // 5. 디렉토리 재생성 (알파벳순)
+    let mut dir_entries: Vec<(String, u32, u32)> = placements.clone();
+    dir_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let new_root_dir = disc::iso9660::generate_root_directory(
+        &dir_entries,
+        root_dir_lba,
+        root_dir_size,
+    ).map_err(|e| anyhow::anyhow!("루트 디렉토리 생성 실패: {}", e))?;
+
+    // 6. track03에 디렉토리 기록
+    #[allow(deprecated)]
+    data_tracks[main_idx].1
+        .write_file_at(root_dir_lba, &new_root_dir)?;
+    println!("  루트 디렉토리 재생성 완료 ({} bytes, {} 섹터)",
+        new_root_dir.len(), sectors_for_size(new_root_dir.len()));
+
+    // 7. PVD volume_space_size 갱신
+    update_pvd_volume_size(data_tracks, main_idx)?;
 
     Ok(())
 }

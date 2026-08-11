@@ -100,9 +100,6 @@ impl EdcEccTables {
         let edc = self.compute_edc(&sector[0x000..0x810], 0);
         sector[0x810..0x814].copy_from_slice(&edc.to_le_bytes());
 
-        let saved_addr = [sector[0x0C], sector[0x0D], sector[0x0E], sector[0x0F]];
-        sector[0x0C..0x10].fill(0);
-
         sector[0x81C..0x81C + 172].fill(0);
         sector[0x8C8..0x8C8 + 104].fill(0);
 
@@ -114,7 +111,6 @@ impl EdcEccTables {
         self.ecc_compute_block(&sector[0x0C..0x0C + 52 * 43], 52, 43, 86, 88, &mut q_parity);
         sector[0x8C8..0x8C8 + 104].copy_from_slice(&q_parity);
 
-        sector[0x0C..0x10].copy_from_slice(&saved_addr);
         Ok(())
     }
 
@@ -137,8 +133,7 @@ impl EdcEccTables {
         if sector.len() < 2352 || sector[0x00F] != 0x01 {
             return false;
         }
-        let mut buf = sector[0x0C..0x930].to_vec();
-        buf[0..4].fill(0);
+        let buf = &sector[0x0C..0x930];
 
         let mut p_check = [0u8; 172];
         self.ecc_compute_block(&buf[..86 * 24], 86, 24, 2, 86, &mut p_check);

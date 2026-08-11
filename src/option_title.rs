@@ -324,11 +324,10 @@ fn update_ko_uv_atlas(bin: &mut [u8]) {
         bin[uv + 8..uv + 12].copy_from_slice(&(x + TILE_SIZE).to_le_bytes());
         bin[uv + 12..uv + 16].copy_from_slice(&(y + TILE_SIZE).to_le_bytes());
     }
-    // 미사용 슬롯 (33~41) — UV만 클리어 (아틀라스 보존)
-    for i in KO_TILES.len()..42 {
-        bin[UV_ARRAY + i * UV_ENTRY..UV_ARRAY + i * UV_ENTRY + UV_ENTRY].fill(0);
-    }
-    println!("  UV: {} KO 갱신 (아틀라스 보존)", KO_TILES.len());
+    // 미사용 슬롯 (34~41)은 JP 원본 UV를 보존.
+    // 게임 엔진이 이 슬롯의 UV를 참조할 수 있으며,
+    // 0으로 클리어하면 렌더링이 깨짐 (docs/44_story_region_independent_data.md).
+    println!("  UV: {} KO 갱신, 슬롯 {}~41 JP 보존", KO_TILES.len(), KO_TILES.len());
 }
 
 // ── 검증 ──

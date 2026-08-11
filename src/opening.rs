@@ -17,9 +17,6 @@ pub struct SubtitleConfig {
     pub outline_px: u32,
     /// 알파 임계값 (0-255).
     pub alpha_threshold: u8,
-    /// 반투명 배경 알파값 (0-255).
-    #[allow(dead_code)]
-    pub bg_alpha: u8,
     /// 행간 (px).
     pub line_gap: u32,
     /// 하단 여백 (px).
@@ -32,9 +29,8 @@ impl Default for SubtitleConfig {
     fn default() -> Self {
         Self {
             font_size: 20.0,
-            outline_px: 3,
+            outline_px: 0,
             alpha_threshold: 32,
-            bg_alpha: 0,
             line_gap: 6,
             bottom_margin: 20,
             spacing: 0.0,
@@ -198,7 +194,7 @@ fn render_subtitle_text(
 
 /// 단일 텍스트 줄을 중앙 정렬로 렌더링한다.
 ///
-/// 흰색 본체 + 검정 윤곽선. RGBA 버퍼에 직접 기록.
+/// 흰색 본체 + 선택적 검정 윤곽선. RGBA 버퍼에 직접 기록.
 pub fn render_line_centered(
     rgba: &mut [u8],
     img_w: usize,

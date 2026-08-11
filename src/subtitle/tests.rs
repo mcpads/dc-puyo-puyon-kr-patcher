@@ -146,32 +146,29 @@ fn test_scene_timing_constants_consistent() {
 }
 
 #[test]
-#[ignore] // ROM 파일 필요: cargo test -- --ignored
-fn test_scene_map_starts_with_opsubs() {
-    let output = build_default();
-    // scene_map[0] = 0x0B (OPSUBS)
-    // 미베이킹 시 10씬 각 1 strip → 총 11 spawns
-    // scene_map: [0x0B, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x01, 0x08, 0x09, 0x0A]
-    assert!(
-        output.cave_data.windows(3).any(|w| w == [0x0B, 0x02, 0x03]),
-        "scene_map이 OPSUBS(0x0B)+opening1(0x02)+opening2(0x03)로 시작하지 않음"
-    );
+fn test_scene_data_uses_only_opening_texture_entries() {
+    let data = expand_scene_data(&[]);
+    let expected_map = [0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x01, 0x08, 0x09, 0x0A];
+
+    assert_eq!(data.max_subtitles, expected_map.len() as i8);
+    assert_eq!(&data.scene_map[..expected_map.len()], &expected_map);
+    assert!(data.scene_count[..expected_map.len()].iter().all(|&region| region == 1));
+    validate_scene_data(&data).unwrap();
 }
 
 #[test]
-#[ignore] // ROM 파일 필요: cargo test -- --ignored
-fn test_scene_count_starts_with_zero() {
-    let output = build_default();
-    // scene_count[0] = 0 (OPSUBS region[0] = 박스 배경)
-    // scene_count[1..] = 1 (미베이킹 시 각 씬 1 strip = region[1])
-    let expected = &[0x00u8, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01];
-    assert!(
-        output
-            .cave_data
-            .windows(expected.len())
-            .any(|w| w == expected),
-        "scene_count 패턴 불일치"
-    );
+fn test_scene_data_rejects_removed_background_entry() {
+    let mut data = expand_scene_data(&[]);
+    data.scene_map[0] = FILE_TABLE_JP_COUNT as u8;
+    data.scene_count[0] = 1;
+
+    let error = validate_scene_data(&data).unwrap_err().to_string();
+    assert!(error.contains("entry[11]"), "예상하지 못한 오류: {error}");
+
+    data.scene_map[0] = SCENE_TEXTURE_IDS[0];
+    data.scene_count[0] = 0;
+    let error = validate_scene_data(&data).unwrap_err().to_string();
+    assert!(error.contains("region[0]"), "예상하지 못한 오류: {error}");
 }
 
 // ============================================================
@@ -387,6 +384,39 @@ fn test_file_table_alignment() {
     assert_eq!(ptr % 4, 0, "file table DC 주소가 4B aligned가 아님");
 }
 
+#[test]
+fn test_file_table_pointer_targets_are_longword_aligned() {
+    // 심볼 배치만 검사하므로 원본 데이터 내용은 필요하지 않다. 필요한
+    // 오프셋까지 확보한 합성 버퍼로 실기 정렬 계약을 상시 회귀 검사한다.
+    let jp = vec![0u8; CODE_CAVE_FILE + CODE_CAVE_SIZE];
+    let output = build_subtitle_system(&jp, &[]).unwrap();
+
+    let ft_patch = output
+        .external_patches
+        .iter()
+        .find(|p| p.file_offset == FILE_TABLE_PTR_FILE)
+        .expect("file table pointer 패치 없음");
+    let ft_ptr = u32::from_le_bytes(ft_patch.data[..4].try_into().unwrap());
+    let ft_off = (ft_ptr - CODE_CAVE_DC) as usize;
+
+    for entry_idx in 1..FILE_TABLE_JP_COUNT {
+        let entry = ft_off + entry_idx * FILE_TABLE_ENTRY_SIZE;
+        let tex_desc_ptr = read_u32(&output.cave_data, entry + 20);
+        let status_ptr = read_u32(&output.cave_data, entry + 24);
+
+        assert_eq!(
+            tex_desc_ptr % 4,
+            0,
+            "entry[{entry_idx}] tex_desc_ptr 0x{tex_desc_ptr:08X}가 4B aligned가 아님"
+        );
+        assert_eq!(
+            status_ptr % 4,
+            0,
+            "entry[{entry_idx}] status_ptr 0x{status_ptr:08X}가 4B aligned가 아님"
+        );
+    }
+}
+
 // ============================================================
 // 프롤로그 패치 검증
 // ============================================================
@@ -486,12 +516,12 @@ fn test_u32_to_u8_jp_bytes_match() {
 #[ignore] // ROM 파일 필요: cargo test -- --ignored
 fn test_external_patches_count() {
     let output = build_default();
-    // 7개 외부 패치: prologue, funcptr, counter×2, trampoline, ft_count, ft_ptr
-    // (init_detour는 비활성화 — 리터럴풀 침범으로 씬 전환 파괴)
+    // 8개 외부 패치: prologue, funcptr, counter×2, trampoline,
+    // init_detour, init_inline, file_table_ptr
     assert_eq!(
         output.external_patches.len(),
-        7,
-        "외부 패치 수 불일치 (expected 7)"
+        8,
+        "외부 패치 수 불일치 (expected 8)"
     );
 }
 

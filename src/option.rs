@@ -915,13 +915,14 @@ const TILE_PTR_OFF: usize = 0x120360;
 
 // ── CONTINUE sprite 확장: UV + Attr 재배치 ──
 
-/// 확장 테이블 배치 (dead code 영역).
-pub const EXPANDED_UV_OFF: usize = 0x0D1500;
-const EXPANDED_UV_RAM: u32 = 0x8C0E1500;
-pub const EXPANDED_ATTR_OFF: usize = 0x0D19E0; // UV_OFF + 78*16
-const EXPANDED_ATTR_RAM: u32 = 0x8C0E19E0;
-pub const EXPANDED_DESC_OFF: usize = 0x0D1B18; // ATTR_OFF + 78*4
-const EXPANDED_DESC_RAM: u32 = 0x8C0E1B18;
+/// 확장 라우팅 데이터 뒤의 0 패딩에 배치하는 CONTINUE 확장 테이블.
+pub const EXPANDED_UV_OFF: usize = 0x1B4B00;
+const EXPANDED_UV_RAM: u32 = crate::patch::sh4::file_to_ram(EXPANDED_UV_OFF);
+pub const EXPANDED_ATTR_OFF: usize = EXPANDED_UV_OFF + KO_SPRITE_COUNT * 16;
+const EXPANDED_ATTR_RAM: u32 = crate::patch::sh4::file_to_ram(EXPANDED_ATTR_OFF);
+pub const EXPANDED_DESC_OFF: usize = EXPANDED_ATTR_OFF + KO_SPRITE_COUNT * 4;
+const EXPANDED_DESC_RAM: u32 = crate::patch::sh4::file_to_ram(EXPANDED_DESC_OFF);
+pub const EXPANDED_TABLES_END: usize = EXPANDED_DESC_OFF + KO_EXTRA_SPRITES * 24;
 
 /// 원본 CONTINUE 텍스처 정의.
 pub const CONTINUE_DEF_OFF: usize = 0x0F6BB8;
@@ -931,12 +932,23 @@ const JP_SPRITE_COUNT: usize = 62;
 pub const KO_EXTRA_SPRITES: usize = 16;
 pub const KO_SPRITE_COUNT: usize = JP_SPRITE_COUNT + KO_EXTRA_SPRITES;
 
-/// CONTINUE sprite 확장: UV + Attr 테이블을 dead code에 재배치하고
+/// CONTINUE sprite 확장: UV + Attr 테이블을 검증된 0 패딩에 재배치하고
 /// sprite_count를 62→78로 확장. KO outer segment용 sprite 62-77 추가.
 ///
 /// CONTINUE 텍스처 y=224~256 (빈 영역)에 KO 문자를 32px 셀 16개로 배치.
 /// 기존 sprite 0-61은 완전히 불변 → PAUSE 안전.
 pub fn expand_continue_sprites(bin: &mut [u8]) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        EXPANDED_TABLES_END <= bin.len(),
+        "CONTINUE 확장 테이블 범위 초과: 0x{EXPANDED_UV_OFF:06X}..0x{EXPANDED_TABLES_END:06X}"
+    );
+    anyhow::ensure!(
+        bin[EXPANDED_UV_OFF..EXPANDED_TABLES_END]
+            .iter()
+            .all(|&byte| byte == 0),
+        "CONTINUE 확장 테이블 대상이 0 패딩이 아님: 0x{EXPANDED_UV_OFF:06X}..0x{EXPANDED_TABLES_END:06X}"
+    );
+
     // 1. JP UV table 복사 (62 entries)
     let jp_uv = bin[JP_UV_OFF..JP_UV_OFF + JP_SPRITE_COUNT * 16].to_vec();
     bin[EXPANDED_UV_OFF..EXPANDED_UV_OFF + jp_uv.len()].copy_from_slice(&jp_uv);

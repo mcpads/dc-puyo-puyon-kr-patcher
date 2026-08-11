@@ -102,3 +102,45 @@ fn test_roundtrip_quantized_values() {
 fn test_roundtrip_mid_grey() {
     assert_roundtrip(128, 128, 128, 200);
 }
+
+#[test]
+fn test_number_ext_slots_are_unique_and_in_range() {
+    let mut seen = std::collections::HashSet::new();
+    for &slot in NUMBER_EXT_PHYSICAL_SLOTS.iter() {
+        assert!(slot < 64, "NUMBER ext slot out of range: {}", slot);
+        assert!(seen.insert(slot), "duplicate NUMBER ext slot: {}", slot);
+    }
+}
+
+#[test]
+fn test_number_ext_preserves_story_space_slot() {
+    assert_eq!(NUMBER_BASE + NUMBER_SPACE_SLOT as u16, 0x013C);
+    assert!(
+        !NUMBER_EXT_PHYSICAL_SLOTS.contains(&NUMBER_SPACE_SLOT),
+        "NUMBER slot 28 is the story space glyph and must stay blank"
+    );
+    assert!(
+        NUMBER_SLOTS.iter().any(|&(slot, ch)| slot == NUMBER_SPACE_SLOT && ch == ' '),
+        "NUMBER slot 28 must be tracked as the space glyph"
+    );
+}
+
+#[test]
+fn test_number_ext_preserves_current_story_number_slots() {
+    for slot in 0..44 {
+        assert!(
+            !NUMBER_EXT_PHYSICAL_SLOTS.contains(&slot),
+            "NUMBER slot {} is part of the original symbol/special range and must not be reused",
+            slot
+        );
+    }
+}
+
+#[test]
+fn test_number_ext_uses_only_known_blank_tail() {
+    assert_eq!(NUMBER_EXT_PHYSICAL_SLOTS[0], 44);
+    assert_eq!(*NUMBER_EXT_PHYSICAL_SLOTS.last().unwrap(), 63);
+    for window in NUMBER_EXT_PHYSICAL_SLOTS.windows(2) {
+        assert_eq!(window[1], window[0] + 1);
+    }
+}
